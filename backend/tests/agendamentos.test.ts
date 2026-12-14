@@ -26,6 +26,8 @@ import {
   excluirEmprestimo,
   JANELA_DESFAZER_DEVOLUCAO_MS,
   reabrirEmprestimo,
+  devolverEmprestimo,
+  atualizarItensEmprestimo,
   planejarRetirada,
   validarJanelaConfirmacao,
 } from '../src/services/emprestimo.service.js';
@@ -582,6 +584,91 @@ describe('reabrirEmprestimo (undo a return)', () => {
     semMudancas(t);
     tx({ 'emprestimo.findUnique': () => null });
     await assert.rejects(reabrirEmprestimo(9, admin), rejeita(404, 'backend.emprestimos.nao_encontrado'));
+  });
+});
+
+describe('partial return', () => {
+  const admin = { id: 3, nivelAcesso: 'ADMINISTRADOR' };
+  const rejeita = (status: number, chave: string) => (e: unknown) => e instanceof AppError && e.status === status && e.chaveI18n === chave;
+  // 28 tablets (equipment 1) and 4 chargers (equipment 2).
+  const itens = (devTablets = 0, devCarregadores = 0) => [
+    { id: 11, equipamentoId: 1, quantidade: 28, quantidadeDevolvida: devTablets },
+    { id: 12, equipamentoId: 2, quantidade: 4, quantidadeDevolvida: devCarregadores },
+  ];
+  const aberto = (lista = itens()) => ({ id: 9, status: 'ABERTO', dataRetirada: new Date(Date.now() - H), dataPrevistaDevolucao: null, itens: lista });
+  const incrementos = (t: ReturnType<typeof criarTx>) => t.todas('equipamento.update').map((a) => [a.where.id, a.data.quantidadeDisponivel.increment]);
+
+  it('returns only the given units and keeps the loan open', async () => {
+    const t = criarTx({ 'emprestimo.findUnique': () => aberto(), 'emprestimo.findUniqueOrThrow': () => aberto() });
+    const r = await devolverEmprestimo(9, undefined, 3, [{ equipamentoId: 1, quantidade: 27 }]);
+    assert.deepEqual(t.todas('itemEmprestimo.update').map((a) => [a.where.id, a.data.quantidadeDevolvida.increment]), [[11, 27]]);
+    assert.deepEqual(incrementos(t), [[1, 27]]);
+    assert.equal(t.todas('emprestimo.updateMany').length, 0, 'still ABERTO');
+    assert.deepEqual(t.todas('auditLog.create')[0].data.changedFields, ['itens']);
+    assert.deepEqual(r.devolvidosAgora, [{ equipamentoId: 1, quantidade: 27 }]);
+  });
+
+  it('the return that brings the last unit back closes the loan, moving only what was still out', async () => {
+    const t = criarTx({ 'emprestimo.findUnique': () => aberto(itens(27, 0)), 'emprestimo.findUniqueOrThrow': () => aberto(itens(27, 0)) });
+    const r = await devolverEmprestimo(9, undefined, 3, [{ equipamentoId: 1, quantidade: 1 }, { equipamentoId: 2, quantidade: 4 }]);
+    assert.equal(t.todas('emprestimo.updateMany')[0].data.status, 'DEVOLVIDO');
+    assert.deepEqual(incrementos(t), [[1, 1], [2, 4]]);
+    assert.deepEqual(r.devolvidosAgora, [{ equipamentoId: 1, quantidade: 1 }, { equipamentoId: 2, quantidade: 4 }]);
+    assert.ok(r.itens.every((i: Any) => i.quantidadeDevolvida === i.quantidade));
+  });
+
+  it('a full return after a partial one only moves the pending units', async () => {
+    const t = criarTx({ 'emprestimo.findUnique': () => aberto(itens(27, 0)), 'emprestimo.findUniqueOrThrow': () => aberto(itens(27, 0)) });
+    await devolverEmprestimo(9, undefined, 3);
+    assert.deepEqual(incrementos(t), [[1, 1], [2, 4]]);
+  });
+
+  it('refuses more than is pending, changing nothing', async () => {
+    const t = criarTx({ 'emprestimo.findUnique': () => aberto(itens(27, 0)) });
+    await assert.rejects(devolverEmprestimo(9, undefined, 3, [{ equipamentoId: 1, quantidade: 2 }]), rejeita(400, 'backend.emprestimos.devolucao_excede_pendente'));
+    await assert.rejects(devolverEmprestimo(9, undefined, 3, [{ equipamentoId: 5, quantidade: 1 }]), rejeita(400, 'backend.emprestimos.devolucao_excede_pendente'));
+    assert.equal(t.todas('equipamento.update').length, 0);
+    assert.equal(t.todas('itemEmprestimo.update').length, 0);
+  });
+
+  it('undoing a partial return takes back exactly those units', async () => {
+    const t = criarTx({
+      'emprestimo.findUnique': () => aberto(itens(27, 0)),
+      'equipamento.findMany': () => [{ ...equipamentoBase, quantidadeTotal: 40, quantidadeDisponivel: 40 }],
+      'ocorrencia.findMany': () => [],
+      'itemEmprestimo.findMany': () => [],
+      'emprestimo.update': (args) => ({ id: 9, ...args.data }),
+    });
+    await reabrirEmprestimo(9, admin, [{ equipamentoId: 1, quantidade: 27 }]);
+    assert.deepEqual(t.todas('itemEmprestimo.update').map((a) => [a.where.id, a.data.quantidadeDevolvida]), [[11, 0]]);
+    assert.deepEqual(t.todas('equipamento.updateMany')[0].data, { quantidadeDisponivel: { decrement: 27 } });
+    assert.equal(t.todas('emprestimo.update')[0].data.status, 'ABERTO');
+    await assert.rejects(reabrirEmprestimo(9, admin, [{ equipamentoId: 2, quantidade: 1 }]), rejeita(400, 'backend.emprestimos.reabertura_excede_devolvido'));
+  });
+
+  it('an edit cannot drop an equipment below its returned units, and keeps them returned', async () => {
+    criarTx({ 'emprestimo.findUnique': () => aberto(), 'itemEmprestimo.findMany': () => itens(27, 0) });
+    await assert.rejects(atualizarItensEmprestimo(9, [{ equipamentoId: 1, quantidade: 20 }, { equipamentoId: 2, quantidade: 4 }], 3), rejeita(409, 'backend.emprestimos.item_ja_devolvido'));
+    await assert.rejects(atualizarItensEmprestimo(9, [{ equipamentoId: 1, quantidade: 27 }], 3), rejeita(409, 'backend.emprestimos.nada_pendente'));
+    const t = criarTx({
+      'emprestimo.findUnique': () => aberto(),
+      'itemEmprestimo.findMany': () => itens(27, 0),
+      'equipamento.findMany': () => [
+        { ...equipamentoBase, id: 1, quantidadeTotal: 40, quantidadeDisponivel: 39 },
+        { ...equipamentoBase, id: 2, quantidadeTotal: 10, quantidadeDisponivel: 10 },
+      ],
+      'ocorrencia.findMany': () => [],
+    });
+    await atualizarItensEmprestimo(9, [{ equipamentoId: 1, quantidade: 28 }, { equipamentoId: 2, quantidade: 3 }], 3);
+    const [criados] = t.todas('itemEmprestimo.createMany');
+    assert.deepEqual(criados.data.map((d: Any) => [d.equipamentoId, d.quantidade, d.quantidadeDevolvida]), [[1, 28, 27], [2, 3, 0]]);
+    assert.deepEqual(incrementos(t), [[1, 1], [2, 4]], 'only the pending units go back before the new ones leave');
+  });
+
+  it('deleting a partially returned loan puts back only the pending units', async () => {
+    const t = criarTx({ 'emprestimo.findUnique': () => ({ ...aberto(itens(27, 0)), createdAt: new Date() }) });
+    await excluirEmprestimo(9, admin);
+    assert.deepEqual(incrementos(t), [[1, 1], [2, 4]]);
   });
 });
 

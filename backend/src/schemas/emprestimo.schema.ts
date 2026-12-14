@@ -66,8 +66,15 @@ export const emprestimoListQuerySchema = z.object({
 
 export type EmprestimoListQuerySchemaInput = z.infer<typeof emprestimoListQuerySchema>;
 
+/** Without itens every pending unit comes back (full return); with itens only those units do (partial return). */
 export const emprestimoReturnSchema = z.object({
   dataDevolucao: z.string().max(40).datetime({ offset: true }).optional(),
+  itens: z.array(itemEmprestimoSchema).min(1).max(100).optional(),
 });
+
+/** Undo a return. itens = the units that just came back (the undo of a partial return); omitted = the whole loan. */
+export const emprestimoReopenSchema = z.object({
+  itens: z.array(itemEmprestimoSchema).min(1).max(100).optional(),
+}).default({}); // a bodyless PATCH (the original contract) still works
 
 export type EmprestimoReturnSchemaInput = z.infer<typeof emprestimoReturnSchema>;

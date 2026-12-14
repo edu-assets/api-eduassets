@@ -204,6 +204,7 @@ export async function carregarDisponibilidade(
     select: {
       equipamentoId: true,
       quantidade: true,
+      quantidadeDevolvida: true,
       emprestimo: { select: { id: true, status: true, dataRetirada: true, dataAgendada: true, dataPrevistaDevolucao: true } },
     },
   });
@@ -227,7 +228,10 @@ export async function carregarDisponibilidade(
     const { emprestimo } = item;
     if (!alvo || (emprestimo.status !== 'ABERTO' && emprestimo.status !== 'AGENDADO')) continue;
     const janela = emprestimo.status === 'ABERTO' ? intervaloEmprestimoAberto(emprestimo, agora) : intervaloAgendamento(emprestimo);
-    alvo.ocupacoes.push({ ...janela, quantidade: item.quantidade, emprestimoId: emprestimo.id, status: emprestimo.status });
+    // A partial return frees its units at once: an open loan occupies only what is still out.
+    const quantidade = item.quantidade - Math.min(item.quantidade, item.quantidadeDevolvida ?? 0);
+    if (quantidade <= 0) continue;
+    alvo.ocupacoes.push({ ...janela, quantidade, emprestimoId: emprestimo.id, status: emprestimo.status });
   }
   return resultado;
 }

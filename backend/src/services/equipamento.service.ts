@@ -63,7 +63,7 @@ export async function atualizarEquipamento(id: number, dados: EquipamentoUpdateI
     const quebradaFinal = quantidadeQuebrada ?? atual.quantidadeQuebrada;
     const emprestados = await tx.itemEmprestimo.aggregate({
       where: { equipamentoId: id, emprestimo: { status: 'ABERTO' } },
-      _sum: { quantidade: true },
+      _sum: { quantidade: true, quantidadeDevolvida: true },
     });
     const manutencoesAbertas = await tx.ocorrencia.count({
       where: { equipamentoId: id, status: 'ABERTO', tipo: 'MANUTENCAO' },
@@ -71,7 +71,8 @@ export async function atualizarEquipamento(id: number, dados: EquipamentoUpdateI
     const ocorrenciasQuebradasAbertas = await tx.ocorrencia.count({
       where: { equipamentoId: id, status: 'ABERTO', tipo: 'QUEBRADO' },
     });
-    const quantidadeEmprestada = emprestados._sum.quantidade ?? 0;
+    // Units of a partial return are back on the shelf, so they are not on loan.
+    const quantidadeEmprestada = (emprestados._sum.quantidade ?? 0) - (emprestados._sum.quantidadeDevolvida ?? 0);
 
     if (quebradaFinal < ocorrenciasQuebradasAbertas ||
         disponivelFinal + quebradaFinal + quantidadeEmprestada + manutencoesAbertas > totalFinal) {

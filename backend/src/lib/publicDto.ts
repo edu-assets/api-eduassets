@@ -36,7 +36,7 @@ export function publicLoan(value: PublicLoan) {
     solicitanteNome: 'Convidado', observacao: null, responsavelId: null,
     responsavel: null,
     itens: value.itens.map((item) => ({
-      id: item.id, quantidade: item.quantidade,
+      id: item.id, quantidade: item.quantidade, quantidadeDevolvida: item.quantidadeDevolvida ?? 0,
       equipamentoId: item.equipamentoId,
       equipamento: item.equipamento ? {
         id: item.equipamento.id, modelo: item.equipamento.modelo,

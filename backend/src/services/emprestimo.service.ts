@@ -323,13 +323,29 @@ export async function atualizarItensEmprestimo(id: number, itens: ItemEmprestimo
 
     const itensAntigos = await tx.itemEmprestimo.findMany({ where: { emprestimoId: id } });
 
+    // Units of a partial return stay returned: an equipment cannot drop below what already came back, and every
+    // stock movement below counts only what is still out ("devolvidas" = units the edit puts back on the shelf).
+    const jaDevolvido = agruparQuantidades(itensAntigos.map((item: { equipamentoId: number; quantidadeDevolvida?: number | null }) => ({
+      equipamentoId: item.equipamentoId,
+      quantidade: item.quantidadeDevolvida ?? 0,
+    })));
+    const pedidos = agruparQuantidades(itens);
+    for (const [equipamentoId, devolvido] of jaDevolvido) {
+      if (devolvido > 0 && (pedidos.get(equipamentoId) ?? 0) < devolvido) {
+        throw new AppError(409, 'backend.emprestimos.item_ja_devolvido');
+      }
+    }
     const quantidadesDevolvidas = agruparQuantidades(
-      itensAntigos.map((item: { equipamentoId: number; quantidade: number }) => ({
+      itensAntigos.map((item: { equipamentoId: number; quantidade: number; quantidadeDevolvida?: number | null }) => ({
         equipamentoId: item.equipamentoId,
-        quantidade: item.quantidade,
+        quantidade: item.quantidade - (item.quantidadeDevolvida ?? 0),
       }))
     );
-    const quantidadesSolicitadas = agruparQuantidades(itens);
+    const quantidadesSolicitadas = new Map([...pedidos]
+      .map(([equipamentoId, quantidade]): [number, number] => [equipamentoId, quantidade - (jaDevolvido.get(equipamentoId) ?? 0)])
+      .filter(([, quantidade]) => quantidade > 0));
+    // Nothing left out after the edit: that is a return, not an edit.
+    if (quantidadesSolicitadas.size === 0) throw new AppError(409, 'backend.emprestimos.nada_pendente');
 
     const agora = Date.now();
     await bloquearEquipamentos(tx, [...quantidadesDevolvidas.keys(), ...quantidadesSolicitadas.keys()]);
@@ -348,21 +364,25 @@ export async function atualizarItensEmprestimo(id: number, itens: ItemEmprestimo
 
     await validarEstoqueDisponivel(tx, quantidadesSolicitadas, quantidadesDevolvidas);
 
-    for (const item of [...itensAntigos].sort((a, b) => a.equipamentoId - b.equipamentoId) as Array<{ equipamentoId: number; quantidade: number }>) {
+    for (const item of [...itensAntigos].sort((a, b) => a.equipamentoId - b.equipamentoId) as Array<{ equipamentoId: number; quantidade: number; quantidadeDevolvida?: number | null }>) {
+      const pendente = item.quantidade - (item.quantidadeDevolvida ?? 0);
+      if (pendente <= 0) continue;
       await tx.equipamento.update({
         where: { id: item.equipamentoId },
-        data: { quantidadeDisponivel: { increment: item.quantidade } },
+        data: { quantidadeDisponivel: { increment: pendente } },
       });
     }
 
     await tx.itemEmprestimo.deleteMany({ where: { emprestimoId: id } });
 
+    // The returned units move to the new rows of the same equipment (first rows first, never above a row quantity).
+    const devolvidoRestante = new Map(jaDevolvido);
     await tx.itemEmprestimo.createMany({
-      data: itens.map((item) => ({
-        emprestimoId: id,
-        equipamentoId: item.equipamentoId,
-        quantidade: item.quantidade,
-      })),
+      data: itens.map((item) => {
+        const quantidadeDevolvida = Math.min(item.quantidade, devolvidoRestante.get(item.equipamentoId) ?? 0);
+        if (quantidadeDevolvida > 0) devolvidoRestante.set(item.equipamentoId, (devolvidoRestante.get(item.equipamentoId) ?? 0) - quantidadeDevolvida);
+        return { emprestimoId: id, equipamentoId: item.equipamentoId, quantidade: item.quantidade, quantidadeDevolvida };
+      }),
     });
 
     await decrementarComSeguranca(tx, quantidadesSolicitadas);
@@ -377,12 +397,70 @@ export async function atualizarItensEmprestimo(id: number, itens: ItemEmprestimo
   });
 }
 
-export async function devolverEmprestimo(id: number, dataDevolucao: string | undefined, actorId: number) {
+/** A loan item as the return paths read it. quantidadeDevolvida is optional for rows read before the column existed. */
+interface ItemDevolucao {
+  id: number;
+  equipamentoId: number;
+  quantidade: number;
+  quantidadeDevolvida?: number | null;
+}
+
+/** Units of an item already back on the shelf. A returned loan has every unit back, whatever the column says. */
+function devolvidoEfetivo(item: ItemDevolucao, status: string): number {
+  return status === 'DEVOLVIDO' ? item.quantidade : Math.min(item.quantidade, item.quantidadeDevolvida ?? 0);
+}
+
+/**
+ * Spreads quantities asked per equipment over that equipment's rows (lowest id first), each row taking at most
+ * `limite(row)`. Throws `chaveErro` (400) when an equipment asks for more than its rows allow.
+ */
+function distribuirPorItem(
+  itens: ItemDevolucao[],
+  pedidos: ItemEmprestimoInput[],
+  limite: (item: ItemDevolucao) => number,
+  chaveErro: string,
+): Map<number, number> {
+  const porItem = new Map<number, number>();
+  for (const [equipamentoId, quantidade] of agruparQuantidades(pedidos)) {
+    let resta = quantidade;
+    for (const item of itens.filter((i) => i.equipamentoId === equipamentoId).sort((a, b) => a.id - b.id)) {
+      const parte = Math.min(limite(item), resta);
+      if (parte > 0) {
+        porItem.set(item.id, parte);
+        resta -= parte;
+      }
+    }
+    if (resta > 0) throw new AppError(400, chaveErro);
+  }
+  return porItem;
+}
+
+/** Units returned now per equipment, for the notification and the client's undo. */
+function quantidadesPorEquipamento(itens: ItemDevolucao[], porItem: ReadonlyMap<number, number>): ItemEmprestimoInput[] {
+  const mapa = new Map<number, number>();
+  for (const item of itens) {
+    const parte = porItem.get(item.id) ?? 0;
+    if (parte > 0) mapa.set(item.equipamentoId, (mapa.get(item.equipamentoId) ?? 0) + parte);
+  }
+  return [...mapa].sort(([a], [b]) => a - b).map(([equipamentoId, quantidade]) => ({ equipamentoId, quantidade }));
+}
+
+/**
+ * PATCH /emprestimos/:id/devolver. Without `itensDevolvidos` every pending unit comes back and the loan closes
+ * (DEVOLVIDO). With them only those units come back (partial return): the loan stays ABERTO until nothing is pending,
+ * and the return that brings the last unit back closes it. `devolvidosAgora` lists what came back in this call.
+ */
+export async function devolverEmprestimo(
+  id: number,
+  dataDevolucao: string | undefined,
+  actorId: number,
+  itensDevolvidos?: ItemEmprestimoInput[],
+) {
   // Future-date check needs no database; the comparison with the stored dataRetirada happens inside the transaction.
   validarDataDevolucao(dataDevolucao);
   return runTransaction(async (tx) => {
     await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM "Emprestimo" WHERE id = ${id} FOR UPDATE`;
-    const emprestimoAtual = await tx.emprestimo.findUnique({ where: { id } });
+    const emprestimoAtual = await tx.emprestimo.findUnique({ where: { id }, include: { itens: true } });
     if (!emprestimoAtual) {
       throw new AppError(404, 'backend.emprestimos.nao_encontrado');
     }
@@ -392,6 +470,29 @@ export async function devolverEmprestimo(id: number, dataDevolucao: string | und
     // Already-returned loans keep reporting 409 below; an omitted date is never validated (legacy data may have a
     // retirada slightly ahead of the server clock).
     if (emprestimoAtual.status === 'ABERTO') validarDevolucaoPosteriorRetirada(dataDevolucao, emprestimoAtual.dataRetirada);
+
+    const itensAtuais: ItemDevolucao[] = emprestimoAtual.itens ?? [];
+    const pendente = (item: ItemDevolucao) => item.quantidade - devolvidoEfetivo(item, emprestimoAtual.status);
+    const parcial = itensDevolvidos && itensDevolvidos.length > 0
+      ? distribuirPorItem(itensAtuais, itensDevolvidos, pendente, 'backend.emprestimos.devolucao_excede_pendente')
+      : null;
+    const fechaTudo = !parcial || itensAtuais.every((item) => pendente(item) - (parcial.get(item.id) ?? 0) === 0);
+
+    if (!fechaTudo) {
+      if (emprestimoAtual.status !== 'ABERTO') throw new AppError(409, 'backend.emprestimos.ja_devolvido');
+      for (const item of [...itensAtuais].sort((a, b) => a.equipamentoId - b.equipamentoId || a.id - b.id)) {
+        const parte = parcial!.get(item.id) ?? 0;
+        if (parte === 0) continue;
+        await tx.itemEmprestimo.update({ where: { id: item.id }, data: { quantidadeDevolvida: { increment: parte } } });
+        await tx.equipamento.update({ where: { id: item.equipamentoId }, data: { quantidadeDisponivel: { increment: parte } } });
+      }
+      await writeAuditLog(tx, actorId, 'RETURN', 'Emprestimo', id, ['itens']);
+      const emprestimo = await tx.emprestimo.findUniqueOrThrow({
+        where: { id },
+        include: { itens: true, ...autoriaEmprestimoInclude },
+      });
+      return { ...emprestimo, devolvidosAgora: quantidadesPorEquipamento(itensAtuais, parcial!) };
+    }
 
     const resultado = await tx.emprestimo.updateMany({
       where: { id, status: 'ABERTO' },
@@ -407,16 +508,26 @@ export async function devolverEmprestimo(id: number, dataDevolucao: string | und
       include: { itens: true, ...autoriaEmprestimoInclude },
     });
 
-    for (const item of [...emprestimo.itens].sort((a, b) => a.equipamentoId - b.equipamentoId)) {
+    // Only what is still out comes back: units of an earlier partial return are already on the shelf.
+    const agora = new Map<number, number>();
+    for (const item of [...emprestimo.itens].sort((a, b) => a.equipamentoId - b.equipamentoId || a.id - b.id) as ItemDevolucao[]) {
+      const parte = item.quantidade - Math.min(item.quantidade, item.quantidadeDevolvida ?? 0);
+      if (parte <= 0) continue;
+      agora.set(item.id, parte);
+      await tx.itemEmprestimo.update({ where: { id: item.id }, data: { quantidadeDevolvida: item.quantidade } });
       await tx.equipamento.update({
         where: { id: item.equipamentoId },
-        data: { quantidadeDisponivel: { increment: item.quantidade } },
+        data: { quantidadeDisponivel: { increment: parte } },
       });
     }
 
     await writeAuditLog(tx, actorId, 'RETURN', 'Emprestimo', id, ['status', 'dataDevolucao']);
 
-    return emprestimo;
+    return {
+      ...emprestimo,
+      itens: emprestimo.itens.map((item) => ({ ...item, quantidadeDevolvida: item.quantidade })),
+      devolvidosAgora: quantidadesPorEquipamento(emprestimo.itens as ItemDevolucao[], agora),
+    };
   });
 }
 
@@ -424,16 +535,31 @@ export async function devolverEmprestimo(id: number, dataDevolucao: string | und
 export const JANELA_DESFAZER_DEVOLUCAO_MS = 10 * 60 * 1000;
 
 /**
- * PATCH /emprestimos/:id/reabrir: undoes a return registered by mistake. The loan goes back to ABERTO and its units
- * leave the shelf again, so it needs the same stock and schedule checks as any new loan from now on. Fail closed:
- * anyone but ADMINISTRADOR only within JANELA_DESFAZER_DEVOLUCAO_MS of the return they registered themselves.
+ * PATCH /emprestimos/:id/reabrir: undoes a return registered by mistake. With `itensReabertos` only those units leave
+ * the shelf again (the undo of the return that just happened, partial or final); without them the whole loan is out
+ * again. Either way the loan is ABERTO afterwards, and the units need the same stock and schedule checks as any new
+ * loan from now on. Fail closed: anyone but ADMINISTRADOR only within JANELA_DESFAZER_DEVOLUCAO_MS of the return they
+ * registered themselves.
  */
-export async function reabrirEmprestimo(id: number, actor: { id: number; nivelAcesso: string }) {
+export async function reabrirEmprestimo(
+  id: number,
+  actor: { id: number; nivelAcesso: string },
+  itensReabertos?: ItemEmprestimoInput[],
+) {
   return runTransaction(async (tx) => {
     await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM "Emprestimo" WHERE id = ${id} FOR UPDATE`;
     const emprestimo = await tx.emprestimo.findUnique({ where: { id }, include: { itens: true } });
     if (!emprestimo) throw new AppError(404, 'backend.emprestimos.nao_encontrado');
-    if (emprestimo.status !== 'DEVOLVIDO') throw new AppError(409, 'backend.emprestimos.nao_devolvido');
+    const itens: ItemDevolucao[] = emprestimo.itens;
+    const devolvido = (item: ItemDevolucao) => devolvidoEfetivo(item, emprestimo.status);
+    const parcial = itensReabertos && itensReabertos.length > 0;
+    if (emprestimo.status === 'AGENDADO' || (!parcial && emprestimo.status !== 'DEVOLVIDO')) {
+      throw new AppError(409, 'backend.emprestimos.nao_devolvido');
+    }
+    const porItem = parcial
+      ? distribuirPorItem(itens, itensReabertos, devolvido, 'backend.emprestimos.reabertura_excede_devolvido')
+      : new Map(itens.map((item) => [item.id, devolvido(item)]));
+    if (![...porItem.values()].some((parte) => parte > 0)) throw new AppError(409, 'backend.emprestimos.nao_devolvido');
 
     if (actor.nivelAcesso !== 'ADMINISTRADOR') {
       const devolucao = await tx.auditLog.findFirst({
@@ -445,7 +571,7 @@ export async function reabrirEmprestimo(id: number, actor: { id: number; nivelAc
       if (!dentroDoPrazo) throw new AppError(403, 'backend.emprestimos.desfazer_fora_do_prazo');
     }
 
-    const quantidades = agruparQuantidades(emprestimo.itens);
+    const quantidades = agruparQuantidades(quantidadesPorEquipamento(itens, porItem));
     const agora = Date.now();
     await bloquearEquipamentos(tx, quantidades.keys());
     const prevista = emprestimo.dataPrevistaDevolucao?.getTime();
@@ -456,12 +582,19 @@ export async function reabrirEmprestimo(id: number, actor: { id: number; nivelAc
     });
     await decrementarComSeguranca(tx, quantidades);
 
+    for (const item of [...itens].sort((a, b) => a.id - b.id)) {
+      const parte = porItem.get(item.id) ?? 0;
+      if (parte > 0) {
+        await tx.itemEmprestimo.update({ where: { id: item.id }, data: { quantidadeDevolvida: devolvido(item) - parte } });
+      }
+    }
+
     const reaberto = await tx.emprestimo.update({
       where: { id },
       data: { status: 'ABERTO', dataDevolucao: null, devolvidoPorId: null, atualizadoPorId: actor.id, atualizadoEm: new Date() },
       include: { ...autoriaEmprestimoInclude, responsavel: true, itens: { include: { equipamento: true } } },
     });
-    await writeAuditLog(tx, actor.id, 'REOPEN', 'Emprestimo', id, ['status', 'dataDevolucao']);
+    await writeAuditLog(tx, actor.id, 'REOPEN', 'Emprestimo', id, ['status', 'dataDevolucao', 'itens']);
     return reaberto;
   });
 }
@@ -548,10 +681,13 @@ export async function excluirEmprestimo(id: number, actor: { id: number; nivelAc
         }
       }
       await bloquearEquipamentos(tx, agruparQuantidades(emprestimo.itens).keys());
+      // Units of a partial return are already on the shelf: only the pending ones go back.
       for (const item of [...emprestimo.itens].sort((a, b) => a.equipamentoId - b.equipamentoId)) {
+        const pendente = item.quantidade - Math.min(item.quantidade, item.quantidadeDevolvida ?? 0);
+        if (pendente <= 0) continue;
         await tx.equipamento.update({
           where: { id: item.equipamentoId },
-          data: { quantidadeDisponivel: { increment: item.quantidade } },
+          data: { quantidadeDisponivel: { increment: pendente } },
         });
       }
     }

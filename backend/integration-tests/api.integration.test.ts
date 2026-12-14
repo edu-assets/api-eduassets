@@ -303,6 +303,35 @@ test('undoing a return takes the units back off the shelf once', async () => {
   assert.equal((await api(`/emprestimos/${id}/devolver`, json('PATCH', {}), adminToken)).status, 200);
 });
 
+test('partial return keeps the loan open, frees only those units, and can be undone', async () => {
+  const created = await api('/emprestimos', json('POST', {
+    solicitanteNome: `Synthetic borrower ${marker}`, responsavelId: rows.responsibleId,
+    itens: [{ equipamentoId: rows.equipmentId, quantidade: 3 }],
+  }), adminToken);
+  assert.equal(created.status, 201);
+  const id = created.body.id;
+  rows.loanIds.push(id);
+  const disponivel = async () => (await prisma.equipamento.findUniqueOrThrow({ where: { id: rows.equipmentId } })).quantidadeDisponivel;
+  assert.equal(await disponivel(), 7);
+
+  const parcial = await api(`/emprestimos/${id}/devolver`, json('PATCH', { itens: [{ equipamentoId: rows.equipmentId, quantidade: 2 }] }), adminToken);
+  assert.equal(parcial.status, 200);
+  assert.equal(parcial.body.status, 'ABERTO');
+  assert.deepEqual(parcial.body.devolvidosAgora, [{ equipamentoId: rows.equipmentId, quantidade: 2 }]);
+  assert.equal(await disponivel(), 9);
+  const demais = await api(`/emprestimos/${id}/devolver`, json('PATCH', { itens: [{ equipamentoId: rows.equipmentId, quantidade: 2 }] }), adminToken);
+  assert.equal(demais.status, 400);
+
+  assert.equal((await api(`/emprestimos/${id}/reabrir`, json('PATCH', { itens: [{ equipamentoId: rows.equipmentId, quantidade: 2 }] }), adminToken)).status, 200);
+  assert.equal(await disponivel(), 7);
+
+  const final = await api(`/emprestimos/${id}/devolver`, json('PATCH', {}), adminToken);
+  assert.equal(final.body.status, 'DEVOLVIDO');
+  assert.equal(await disponivel(), 10);
+  const item = await prisma.itemEmprestimo.findFirstOrThrow({ where: { emprestimoId: id } });
+  assert.equal(item.quantidadeDevolvida, 3);
+});
+
 test('simultaneous loan edit and return preserve final stock and state', async () => {
   const created = await api('/emprestimos', json('POST', {
     solicitanteNome: `Synthetic race ${marker}`, responsavelId: rows.responsibleId,

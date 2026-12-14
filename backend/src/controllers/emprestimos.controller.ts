@@ -80,21 +80,25 @@ export async function excluir(req: Request, res: Response): Promise<void> {
   res.status(204).send();
 }
 
-/** PATCH /emprestimos/:id/reabrir: undo a return (EDITOR: own return, 10 min; ADMINISTRADOR: any time). */
+/**
+ * PATCH /emprestimos/:id/reabrir: undo a return (EDITOR: own return, 10 min; ADMINISTRADOR: any time). Optional
+ * body itens = the units that just came back (undo of a partial return); without it the whole loan is out again.
+ */
 export async function reabrir(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);
-  res.json(await emprestimosService.reabrirEmprestimo(id, { id: req.user!.sub, nivelAcesso: req.user!.nivelAcesso }));
+  res.json(await emprestimosService.reabrirEmprestimo(id, { id: req.user!.sub, nivelAcesso: req.user!.nivelAcesso }, req.body?.itens));
 }
 
 export async function devolver(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);
-  const devolvido = await emprestimosService.devolverEmprestimo(id, req.body.dataDevolucao, req.user!.sub);
+  // Optional itens = partial return. The response carries devolvidosAgora (what came back in this call).
+  const devolvido = await emprestimosService.devolverEmprestimo(id, req.body.dataDevolucao, req.user!.sub, req.body.itens);
   dispararNotificacao({
     tipo: 'DEVOLUCAO_REGISTRADA',
     autorId: req.user!.sub,
     entidadeId: devolvido.id,
     solicitanteNome: devolvido.solicitanteNome,
-    itens: devolvido.itens.map((item) => ({ equipamentoId: item.equipamentoId, quantidade: item.quantidade })),
+    itens: devolvido.devolvidosAgora,
   });
   res.json(devolvido);
 }

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { optionalAuth, requireAuth } from '../middlewares/auth.js';
 import { validateBody, requireIntParam } from '../middlewares/validate.js';
-import { emprestimoCreateSchema, emprestimoUpdateItensSchema, emprestimoReturnSchema } from '../schemas/index.js';
+import { emprestimoCreateSchema, emprestimoUpdateItensSchema, emprestimoReturnSchema, emprestimoReopenSchema } from '../schemas/index.js';
 import * as emprestimosController from '../controllers/emprestimos.controller.js';
 
 export const emprestimosRouter = Router();
@@ -44,5 +44,6 @@ emprestimosRouter.patch(
   '/:id/reabrir',
   requireAuth,
   requireIntParam('id'),
+  validateBody(emprestimoReopenSchema),
   emprestimosController.reabrir
 );

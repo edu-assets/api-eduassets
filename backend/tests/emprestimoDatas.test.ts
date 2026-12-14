@@ -151,6 +151,7 @@ describe('devolverEmprestimo date validation', () => {
         findUniqueOrThrow: async () => emprestimo,
       },
       equipamento: { update: async () => ({}) },
+      itemEmprestimo: { update: async () => ({}) },
       auditLog: { create: async () => ({}) },
     };
     Object.defineProperty(prisma, '$transaction', {
