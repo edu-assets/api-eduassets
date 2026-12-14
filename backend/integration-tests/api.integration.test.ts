@@ -281,6 +281,28 @@ test('two simultaneous return requests release stock exactly once', async () => 
   assert.equal(equipment.quantidadeDisponivel, 10);
 });
 
+test('undoing a return takes the units back off the shelf once', async () => {
+  const created = await api('/emprestimos', json('POST', {
+    solicitanteNome: `Synthetic borrower ${marker}`, responsavelId: rows.responsibleId,
+    itens: [{ equipamentoId: rows.equipmentId, quantidade: 3 }],
+  }), adminToken);
+  assert.equal(created.status, 201);
+  const id = created.body.id;
+  rows.loanIds.push(id);
+  assert.equal((await api(`/emprestimos/${id}/devolver`, json('PATCH', {}), adminToken)).status, 200);
+  const [first, second] = await Promise.all([
+    api(`/emprestimos/${id}/reabrir`, json('PATCH', {}), adminToken),
+    api(`/emprestimos/${id}/reabrir`, json('PATCH', {}), adminToken),
+  ]);
+  assert.deepEqual([first.status, second.status].sort(), [200, 409]);
+  const record = await prisma.emprestimo.findUniqueOrThrow({ where: { id } });
+  assert.equal(record.status, 'ABERTO');
+  assert.equal(record.dataDevolucao, null);
+  const equipment = await prisma.equipamento.findUniqueOrThrow({ where: { id: rows.equipmentId } });
+  assert.equal(equipment.quantidadeDisponivel, 7);
+  assert.equal((await api(`/emprestimos/${id}/devolver`, json('PATCH', {}), adminToken)).status, 200);
+});
+
 test('simultaneous loan edit and return preserve final stock and state', async () => {
   const created = await api('/emprestimos', json('POST', {
     solicitanteNome: `Synthetic race ${marker}`, responsavelId: rows.responsibleId,

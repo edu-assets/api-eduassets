@@ -80,6 +80,12 @@ export async function excluir(req: Request, res: Response): Promise<void> {
   res.status(204).send();
 }
 
+/** PATCH /emprestimos/:id/reabrir: undo a return (EDITOR: own return, 10 min; ADMINISTRADOR: any time). */
+export async function reabrir(req: Request, res: Response): Promise<void> {
+  const id = Number(req.params.id);
+  res.json(await emprestimosService.reabrirEmprestimo(id, { id: req.user!.sub, nivelAcesso: req.user!.nivelAcesso }));
+}
+
 export async function devolver(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);
   const devolvido = await emprestimosService.devolverEmprestimo(id, req.body.dataDevolucao, req.user!.sub);

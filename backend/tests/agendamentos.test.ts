@@ -24,6 +24,8 @@ import {
   criarEmprestimo,
   JANELA_EXCLUSAO_EMPRESTIMO_MS,
   excluirEmprestimo,
+  JANELA_DESFAZER_DEVOLUCAO_MS,
+  reabrirEmprestimo,
   planejarRetirada,
   validarJanelaConfirmacao,
 } from '../src/services/emprestimo.service.js';
@@ -513,6 +515,73 @@ describe('excluirEmprestimo', () => {
     semMudancas(t);
     criarTx({ 'emprestimo.findUnique': () => null });
     await assert.rejects(excluirEmprestimo(9, admin), rejeita(404, 'backend.emprestimos.nao_encontrado'));
+  });
+});
+
+describe('reabrirEmprestimo (undo a return)', () => {
+  const admin = { id: 3, nivelAcesso: 'ADMINISTRADOR' };
+  const editor = { id: 4, nivelAcesso: 'EDITOR' };
+  const rejeita = (status: number, chave: string) => (e: unknown) => e instanceof AppError && e.status === status && e.chaveI18n === chave;
+  const devolvido = (extra: Record<string, unknown> = {}) => ({ id: 9, status: 'DEVOLVIDO', dataPrevistaDevolucao: null, itens: [{ equipamentoId: 1, quantidade: 5 }], ...extra });
+  const retorno = (actorId: number, agoMs: number) => ({ actorId, createdAt: new Date(Date.now() - agoMs) });
+  const tx = (extra: Record<string, (args: Any) => unknown> = {}) => criarTx({
+    'emprestimo.findUnique': () => devolvido(),
+    'equipamento.findMany': () => [{ ...equipamentoBase, quantidadeDisponivel: 20 }],
+    'ocorrencia.findMany': () => [],
+    'itemEmprestimo.findMany': () => [],
+    'emprestimo.update': (args) => ({ id: 9, ...args.data }),
+    ...extra,
+  });
+  const semMudancas = (t: ReturnType<typeof criarTx>) => {
+    assert.equal(t.todas('equipamento.updateMany').length, 0);
+    assert.equal(t.todas('emprestimo.update').length, 0);
+    assert.equal(t.todas('auditLog.create').length, 0);
+  };
+
+  it('puts the loan back to ABERTO, takes the units off the shelf and writes a REOPEN audit row', async () => {
+    const t = tx({ 'auditLog.findFirst': () => retorno(4, MIN) });
+    await reabrirEmprestimo(9, editor);
+    assert.deepEqual(t.todas('equipamento.updateMany')[0].data, { quantidadeDisponivel: { decrement: 5 } });
+    const [update] = t.todas('emprestimo.update');
+    assert.equal(update.data.status, 'ABERTO');
+    assert.equal(update.data.dataDevolucao, null);
+    assert.equal(update.data.devolvidoPorId, null);
+    assert.equal(t.todas('auditLog.create')[0].data.action, 'REOPEN');
+  });
+
+  it('an EDITOR may only undo their own return, inside the window', async () => {
+    const fora = tx({ 'auditLog.findFirst': () => retorno(4, JANELA_DESFAZER_DEVOLUCAO_MS + MIN) });
+    await assert.rejects(reabrirEmprestimo(9, editor), rejeita(403, 'backend.emprestimos.desfazer_fora_do_prazo'));
+    semMudancas(fora);
+    const outro = tx({ 'auditLog.findFirst': () => retorno(7, MIN) });
+    await assert.rejects(reabrirEmprestimo(9, editor), rejeita(403, 'backend.emprestimos.desfazer_fora_do_prazo'));
+    semMudancas(outro);
+    tx({ 'auditLog.findFirst': () => null });
+    await assert.rejects(reabrirEmprestimo(9, editor), rejeita(403, 'backend.emprestimos.desfazer_fora_do_prazo'));
+  });
+
+  it('an ADMINISTRADOR may reopen at any time', async () => {
+    const t = tx({ 'auditLog.findFirst': () => retorno(7, 30 * 24 * H) });
+    await reabrirEmprestimo(9, admin);
+    assert.equal(t.todas('emprestimo.update').length, 1);
+    assert.equal(t.todas('auditLog.findFirst').length, 0, 'no window lookup for admins');
+  });
+
+  it('refuses when the units are no longer free (someone else took them, or a schedule needs them)', async () => {
+    const t = tx({ 'equipamento.findMany': () => [{ ...equipamentoBase, quantidadeTotal: 4, quantidadeDisponivel: 4 }] });
+    await assert.rejects(reabrirEmprestimo(9, admin), (e: unknown) => e instanceof AppError);
+    semMudancas(t);
+    const agendado = tx({ 'itemEmprestimo.findMany': () => [itemReservado(5, 30 * MIN, 80 * MIN, 18)] });
+    await assert.rejects(reabrirEmprestimo(9, admin), (e: unknown) => e instanceof AppError);
+    semMudancas(agendado);
+  });
+
+  it('refuses loans that are not returned (409) and unknown ids (404)', async () => {
+    const t = tx({ 'emprestimo.findUnique': () => devolvido({ status: 'ABERTO' }) });
+    await assert.rejects(reabrirEmprestimo(9, admin), rejeita(409, 'backend.emprestimos.nao_devolvido'));
+    semMudancas(t);
+    tx({ 'emprestimo.findUnique': () => null });
+    await assert.rejects(reabrirEmprestimo(9, admin), rejeita(404, 'backend.emprestimos.nao_encontrado'));
   });
 });
 

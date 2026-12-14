@@ -420,6 +420,52 @@ export async function devolverEmprestimo(id: number, dataDevolucao: string | und
   });
 }
 
+/** How long the person who registered a return may undo it. ADMINISTRADOR may reopen at any time. */
+export const JANELA_DESFAZER_DEVOLUCAO_MS = 10 * 60 * 1000;
+
+/**
+ * PATCH /emprestimos/:id/reabrir: undoes a return registered by mistake. The loan goes back to ABERTO and its units
+ * leave the shelf again, so it needs the same stock and schedule checks as any new loan from now on. Fail closed:
+ * anyone but ADMINISTRADOR only within JANELA_DESFAZER_DEVOLUCAO_MS of the return they registered themselves.
+ */
+export async function reabrirEmprestimo(id: number, actor: { id: number; nivelAcesso: string }) {
+  return runTransaction(async (tx) => {
+    await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM "Emprestimo" WHERE id = ${id} FOR UPDATE`;
+    const emprestimo = await tx.emprestimo.findUnique({ where: { id }, include: { itens: true } });
+    if (!emprestimo) throw new AppError(404, 'backend.emprestimos.nao_encontrado');
+    if (emprestimo.status !== 'DEVOLVIDO') throw new AppError(409, 'backend.emprestimos.nao_devolvido');
+
+    if (actor.nivelAcesso !== 'ADMINISTRADOR') {
+      const devolucao = await tx.auditLog.findFirst({
+        where: { entity: 'Emprestimo', entityId: String(id), action: 'RETURN' },
+        orderBy: { createdAt: 'desc' },
+      });
+      const dentroDoPrazo = devolucao !== null && devolucao.actorId === actor.id
+        && Date.now() - devolucao.createdAt.getTime() <= JANELA_DESFAZER_DEVOLUCAO_MS;
+      if (!dentroDoPrazo) throw new AppError(403, 'backend.emprestimos.desfazer_fora_do_prazo');
+    }
+
+    const quantidades = agruparQuantidades(emprestimo.itens);
+    const agora = Date.now();
+    await bloquearEquipamentos(tx, quantidades.keys());
+    const prevista = emprestimo.dataPrevistaDevolucao?.getTime();
+    const disponibilidade = await carregarDisponibilidade(tx, quantidades.keys(), agora, { excluirEmprestimoId: id });
+    exigirDisponibilidade(disponibilidade, quantidades, {
+      inicio: agora,
+      fim: prevista !== undefined && prevista > agora ? prevista : Number.POSITIVE_INFINITY,
+    });
+    await decrementarComSeguranca(tx, quantidades);
+
+    const reaberto = await tx.emprestimo.update({
+      where: { id },
+      data: { status: 'ABERTO', dataDevolucao: null, devolvidoPorId: null, atualizadoPorId: actor.id, atualizadoEm: new Date() },
+      include: { ...autoriaEmprestimoInclude, responsavel: true, itens: { include: { equipamento: true } } },
+    });
+    await writeAuditLog(tx, actor.id, 'REOPEN', 'Emprestimo', id, ['status', 'dataDevolucao']);
+    return reaberto;
+  });
+}
+
 /** Open loans still holding units of the given equipment past their expected return (or without one). */
 async function emprestimosPendentes(tx: Prisma.TransactionClient, equipamentoIds: number[], agora: Date) {
   return tx.emprestimo.findMany({

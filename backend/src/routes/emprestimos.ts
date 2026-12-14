@@ -40,3 +40,9 @@ emprestimosRouter.patch(
   validateBody(emprestimoReturnSchema),
   emprestimosController.devolver
 );
+emprestimosRouter.patch(
+  '/:id/reabrir',
+  requireAuth,
+  requireIntParam('id'),
+  emprestimosController.reabrir
+);
