@@ -157,3 +157,6 @@ vite.config.ts.timestamp-*
 
 # Database backup artifacts (keep backups outside Git)
 backups/
+
+# Local agent session state (oh-my-claudecode)
+.omc/
