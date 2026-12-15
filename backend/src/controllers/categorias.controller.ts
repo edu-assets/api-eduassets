@@ -12,7 +12,7 @@ export async function listar(req: Request, res: Response): Promise<void> {
 }
 
 export async function atualizar(req: Request, res: Response): Promise<void> {
-  const atualizada = await categoriasService.atualizarCategoria(Number(req.params.id), req.body.nome, req.user!.sub);
+  const atualizada = await categoriasService.atualizarCategoria(Number(req.params.id), req.body, req.user!.sub);
   res.json(atualizada);
 }
 

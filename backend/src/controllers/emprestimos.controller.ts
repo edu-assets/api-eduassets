@@ -59,6 +59,12 @@ export async function atualizarItens(req: Request, res: Response): Promise<void>
   res.json(atualizado);
 }
 
+/** PATCH /emprestimos/:id/resolver-expirado: settles a schedule whose window ended (Não retirado / Retirado). */
+export async function resolverExpirado(req: Request, res: Response): Promise<void> {
+  const resolvido = await emprestimosService.resolverAgendamentoExpirado(Number(req.params.id), req.body, req.user!.sub);
+  res.json(resolvido);
+}
+
 /** PATCH /emprestimos/:id/confirmar-retirada (no body): a schedule's units leave the shelf now. */
 export async function confirmarRetirada(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);

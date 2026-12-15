@@ -260,6 +260,14 @@ const emprestimoCriadoInclude = { itens: true, ...autoriaEmprestimoInclude } as 
  * tolerance, a schedule (AGENDADO) that only reserves units for its window. Either way the request must fit in the
  * time-based availability of every item (disponibilidade.service.ts); immediate loans are also bound by the shelf.
  */
+/** Inactive equipment cannot be lent or scheduled (409 equipamento_inativo). Call after locking the rows. */
+async function exigirEquipamentosAtivos(tx: Prisma.TransactionClient, equipamentoIds: Iterable<number>): Promise<void> {
+  const ids = [...new Set(equipamentoIds)];
+  if (ids.length === 0) return;
+  const inativos = await tx.equipamento.count({ where: { id: { in: ids }, ativo: false } });
+  if (inativos > 0) throw new AppError(409, 'backend.emprestimos.equipamento_inativo');
+}
+
 export async function criarEmprestimo(dados: EmprestimoCreateInput, actorId: number) {
   const { solicitanteNome, responsavelId, dataRetirada, dataPrevistaDevolucao, observacao, itens } = dados;
   const agora = Date.now();
@@ -273,6 +281,7 @@ export async function criarEmprestimo(dados: EmprestimoCreateInput, actorId: num
     }
     const quantidadesSolicitadas = agruparQuantidades(itens);
     await bloquearEquipamentos(tx, quantidadesSolicitadas.keys());
+    await exigirEquipamentosAtivos(tx, quantidadesSolicitadas.keys());
     const disponibilidade = await carregarDisponibilidade(tx, quantidadesSolicitadas.keys(), agora);
     exigirDisponibilidade(disponibilidade, quantidadesSolicitadas, plano.janela, {
       incluirPrateleira: !plano.agendado,
@@ -349,6 +358,9 @@ export async function atualizarItensEmprestimo(id: number, itens: ItemEmprestimo
 
     const agora = Date.now();
     await bloquearEquipamentos(tx, [...quantidadesDevolvidas.keys(), ...quantidadesSolicitadas.keys()]);
+    // Equipment already on this loan keeps working; only newly added equipment must be active.
+    const jaNoEmprestimo = new Set(itensAntigos.map((item) => item.equipamentoId));
+    await exigirEquipamentosAtivos(tx, [...pedidos.keys()].filter((equipamentoId) => !jaNoEmprestimo.has(equipamentoId)));
     // Increases must also respect future schedules over the rest of this loan ([now, prevista) or open-ended, as in
     // the occupation model). Unchanged or reduced quantities never make availability worse and are not re-checked.
     const aumentos = new Map([...quantidadesSolicitadas].filter(([equipamentoId, quantidade]) =>
@@ -651,6 +663,73 @@ export async function confirmarRetirada(id: number, actorId: number) {
   });
 }
 
+export type ResolucaoExpirado = 'NAO_RETIRADO' | 'RETIRADO';
+
+export interface ResolverExpiradoInput {
+  resolucao: ResolucaoExpirado;
+  nota: string;
+  /** RETIRADO only: when the units actually left (from 30 min before the scheduled start up to now). */
+  dataRetirada?: string;
+}
+
+/**
+ * PATCH /emprestimos/:id/resolver-expirado: a person settles a schedule whose window ended without a confirmed
+ * pickup (owner decision 14/12/2026; the system never closes it on its own, because the units may have left).
+ * - NAO_RETIRADO: nobody took the units. Final status, kept in history with the note; stock is untouched (a schedule
+ *   never moved the shelf).
+ * - RETIRADO: the units did leave without a confirmation. The loan becomes ABERTO with the informed pickup time and
+ *   the units leave the shelf now, with the same 409 unidades_nao_devolvidas as a confirmation when they are not there.
+ * Both require the note. 409 nao_expirado when the loan is not an AGENDADO whose window has ended.
+ */
+export async function resolverAgendamentoExpirado(id: number, dados: ResolverExpiradoInput, actorId: number) {
+  return runTransaction(async (tx) => {
+    await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM "Emprestimo" WHERE id = ${id} FOR UPDATE`;
+    const agendamento = await tx.emprestimo.findUnique({ where: { id }, include: { itens: true } });
+    if (!agendamento) throw new AppError(404, 'backend.emprestimos.nao_encontrado');
+    const agora = new Date();
+    const fim = agendamento.dataPrevistaDevolucao?.getTime();
+    if (agendamento.status !== 'AGENDADO' || fim === undefined || agora.getTime() < fim) {
+      throw new AppError(409, 'backend.emprestimos.nao_expirado');
+    }
+
+    if (dados.resolucao === 'NAO_RETIRADO') {
+      const encerrado = await tx.emprestimo.update({
+        where: { id },
+        data: { status: 'NAO_RETIRADO', notaResolucao: dados.nota, atualizadoPorId: actorId, atualizadoEm: agora },
+        include: emprestimoCriadoInclude,
+      });
+      await writeAuditLog(tx, actorId, 'UPDATE', 'Emprestimo', id, ['status', 'notaResolucao']);
+      return encerrado;
+    }
+
+    const retirada = new Date(dados.dataRetirada ?? '');
+    const inicio = (agendamento.dataAgendada ?? agendamento.dataRetirada).getTime();
+    if (Number.isNaN(retirada.getTime()) || retirada.getTime() < inicio - ANTECEDENCIA_CONFIRMACAO_MS || retirada.getTime() > agora.getTime()) {
+      throw new AppError(400, 'backend.emprestimos.retirada_fora_do_periodo');
+    }
+    const quantidades = agruparQuantidades(agendamento.itens);
+    await bloquearEquipamentos(tx, quantidades.keys());
+    try {
+      await decrementarComSeguranca(tx, quantidades);
+    } catch (error) {
+      if (!(error instanceof EstoqueInsuficienteError)) throw error;
+      const itensFaltantes: ItemInsuficiente[] = error.itens;
+      const pendentes = await emprestimosPendentes(tx, itensFaltantes.map((item) => item.equipamentoId), agora);
+      throw new AppError(409, 'backend.emprestimos.unidades_nao_devolvidas', {
+        itens: itensFaltantes,
+        emprestimosPendentes: pendentes,
+      });
+    }
+    const aberto = await tx.emprestimo.update({
+      where: { id },
+      data: { status: 'ABERTO', dataRetirada: retirada, notaResolucao: dados.nota, atualizadoPorId: actorId, atualizadoEm: agora },
+      include: emprestimoCriadoInclude,
+    });
+    await writeAuditLog(tx, actorId, 'CONFIRM', 'Emprestimo', id, ['status', 'dataRetirada', 'notaResolucao']);
+    return aberto;
+  });
+}
+
 /** An EDITOR may delete an open loan only within this long after it was registered (ADMINISTRADOR has no limit). */
 export const JANELA_EXCLUSAO_EMPRESTIMO_MS = 24 * 60 * 60 * 1000;
 
@@ -661,7 +740,7 @@ const CAMPOS_AUDITORIA_EXCLUSAO = ['solicitanteNome', 'responsavelId', 'status',
  * - AGENDADO: items and loan are deleted; no stock was ever moved for a schedule.
  * - ABERTO: same, and the loan's units go back to stock. An EDITOR may do it only within 24h of
  *   max(createdAt, dataRetirada); ADMINISTRADOR has no limit.
- * - DEVOLVIDO: 409 nao_excluivel (history is kept).
+ * - DEVOLVIDO, NAO_RETIRADO: 409 nao_excluivel (history is kept).
  * The loan row is locked first and the status re-read inside the transaction, so a concurrent return or delete
  * cannot restore stock twice (the loser sees a missing row / non-ABERTO status).
  */
@@ -670,7 +749,10 @@ export async function excluirEmprestimo(id: number, actor: { id: number; nivelAc
     await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM "Emprestimo" WHERE id = ${id} FOR UPDATE`;
     const emprestimo = await tx.emprestimo.findUnique({ where: { id }, include: { itens: true } });
     if (!emprestimo) throw new AppError(404, 'backend.emprestimos.nao_encontrado');
-    if (emprestimo.status === 'DEVOLVIDO') throw new AppError(409, 'backend.emprestimos.nao_excluivel');
+    // Settled records are history: a returned loan and a schedule closed as "não retirado" stay.
+    if (emprestimo.status === 'DEVOLVIDO' || emprestimo.status === 'NAO_RETIRADO') {
+      throw new AppError(409, 'backend.emprestimos.nao_excluivel');
+    }
 
     if (emprestimo.status === 'ABERTO') {
       // Fail closed: only ADMINISTRADOR is exempt, so any other or future role gets the 24h window.

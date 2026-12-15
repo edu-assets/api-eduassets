@@ -13,8 +13,8 @@ type PublicOccurrence = Prisma.OcorrenciaGetPayload<{
  * Record authorship (criadoPor, atualizadoPor, devolvidoPor, resolvidoPor and their *Id columns, atualizadoEm) is
  * staff information and is intentionally absent from every projection below.
  */
-export function publicCategory(value: { id: number; nome: string }) {
-  return { id: value.id, nome: value.nome };
+export function publicCategory(value: { id: number; nome: string; ativo?: boolean }) {
+  return { id: value.id, nome: value.nome, ativo: value.ativo ?? true };
 }
 
 export function publicEquipment(value: PublicEquipment) {
@@ -23,7 +23,8 @@ export function publicEquipment(value: PublicEquipment) {
     quantidadeTotal: value.quantidadeTotal,
     quantidadeDisponivel: value.quantidadeDisponivel,
     quantidadeQuebrada: value.quantidadeQuebrada,
-    categoria: value.categoria ? { id: value.categoria.id, nome: value.categoria.nome } : null,
+    ativo: value.ativo,
+    categoria: value.categoria ? { id: value.categoria.id, nome: value.categoria.nome, ativo: value.categoria.ativo } : null,
   };
 }
 

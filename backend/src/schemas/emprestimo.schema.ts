@@ -52,7 +52,7 @@ export const emprestimoListQuerySchema = z.object({
   cursor: z.coerce.number().int().positive().max(MAX_DATABASE_INT).optional(),
   paginado: z.enum(['1', 'true']).transform(() => true as const).optional(),
   /** ATIVO = ABERTO or AGENDADO. */
-  status: z.enum(['AGENDADO', 'ABERTO', 'DEVOLVIDO', 'ATIVO']).optional(),
+  status: z.enum(['AGENDADO', 'ABERTO', 'DEVOLVIDO', 'NAO_RETIRADO', 'ATIVO']).optional(),
   de: limiteDataRetirada(false).optional(),
   ate: limiteDataRetirada(true).optional(),
   /** Case-insensitive substring of solicitanteNome, responsavel.nome or an item's equipment modelo; blank = no filter. */
@@ -76,5 +76,15 @@ export const emprestimoReturnSchema = z.object({
 export const emprestimoReopenSchema = z.object({
   itens: z.array(itemEmprestimoSchema).min(1).max(100).optional(),
 }).default({}); // a bodyless PATCH (the original contract) still works
+
+/** Settles an expired schedule: a note is always required; RETIRADO also needs the real pickup time. */
+export const emprestimoResolverExpiradoSchema = z.object({
+  resolucao: z.enum(['NAO_RETIRADO', 'RETIRADO']),
+  nota: z.string().trim().min(5, 'Explique o que aconteceu (ao menos 5 caracteres).').max(500),
+  dataRetirada: z.string().max(40).datetime({ offset: true }).optional(),
+}).strict().refine((dados) => dados.resolucao !== 'RETIRADO' || dados.dataRetirada !== undefined, {
+  message: 'Informe o horário real da retirada.',
+  path: ['dataRetirada'],
+});
 
 export type EmprestimoReturnSchemaInput = z.infer<typeof emprestimoReturnSchema>;

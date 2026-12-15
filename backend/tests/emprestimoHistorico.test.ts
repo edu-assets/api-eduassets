@@ -410,3 +410,18 @@ describe('GET /responsaveis service', () => {
     assert.deepEqual(lista.map((r) => [r.id, r.ativo]), [[1, true], [2, false]]);
   });
 });
+
+describe('PATCH /emprestimos/:id/resolver-expirado (route guard)', () => {
+  it('refuses an editor with 403 before touching the loan (only administrators resolve, decision 14/12)', async () => {
+    const resposta = await fetch(`${baseUrl}/emprestimos/1/resolver-expirado`, {
+      method: 'PATCH',
+      headers: {
+        authorization: `Bearer ${m.signToken({ sub: 42, nivelAcesso: 'EDITOR' })}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ resolucao: 'NAO_RETIRADO', nota: 'Aula cancelada.' }),
+    });
+    assert.equal(resposta.status, 403);
+    assert.equal((await resposta.json()).erro, 'backend.auth.acesso_restrito_admin');
+  });
+});

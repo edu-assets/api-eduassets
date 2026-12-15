@@ -9,8 +9,8 @@ test('Guest equipment DTO contains only operational dashboard fields', () => {
     createdAt: new Date(), updatedAt: new Date(),
     categoria: { id: 4, nome: 'Informática' },
   });
-  assert.deepEqual(Object.keys(dto).sort(), ['categoria', 'id', 'modelo', 'quantidadeDisponivel', 'quantidadeQuebrada', 'quantidadeTotal'].sort());
-  assert.deepEqual(Object.keys(dto.categoria!).sort(), ['id', 'nome']);
+  assert.deepEqual(Object.keys(dto).sort(), ['ativo', 'categoria', 'id', 'modelo', 'quantidadeDisponivel', 'quantidadeQuebrada', 'quantidadeTotal'].sort());
+  assert.deepEqual(Object.keys(dto.categoria!).sort(), ['ativo', 'id', 'nome']);
 });
 
 test('Guest loan DTO omits personal names and free-text observations', () => {

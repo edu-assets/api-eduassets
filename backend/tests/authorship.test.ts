@@ -96,7 +96,7 @@ describe('Guest Mode DTOs never carry authorship', () => {
     assert.equal(JSON.stringify(dto).includes(autor.nome), false);
   });
   it('category', () => {
-    assert.deepEqual(publicCategory(categoria), { id: 4, nome: 'Informática' });
+    assert.deepEqual(publicCategory(categoria), { id: 4, nome: 'Informática', ativo: true });
   });
 });
 
@@ -284,7 +284,7 @@ describe('services write the author inside the audited transaction', () => {
   });
 
   it('equipment create sets criadoPorId; explicit equipment edit sets atualizadoPorId', async () => {
-    let t = criarTx({ 'equipamento.create': () => ({ id: 1 }) });
+    let t = criarTx({ 'equipamento.create': () => ({ id: 1 }), 'equipamento.findMany': () => [] });
     await m.equipamentos.criarEquipamento({ categoriaId: 4, modelo: 'Tablet', quantidadeTotal: 3 }, ACTOR);
     const create = t.uma('equipamento.create');
     assert.equal(create.data.criadoPorId, ACTOR);
@@ -303,7 +303,7 @@ describe('services write the author inside the audited transaction', () => {
   });
 
   it('category and responsible create set criadoPorId', async () => {
-    let t = criarTx({ 'categoria.create': () => ({ id: 4 }) });
+    let t = criarTx({ 'categoria.create': () => ({ id: 4 }), 'categoria.findMany': () => [] });
     await m.categorias.criarCategoria('Informática', ACTOR);
     assert.equal(t.uma('categoria.create').data.criadoPorId, ACTOR);
     assert.equal(t.uma('categoria.create').include, autoriaCategoriaInclude);

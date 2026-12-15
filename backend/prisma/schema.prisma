@@ -10,6 +10,8 @@ datasource db {
 model Categoria {
   id           Int           @id @default(autoincrement())
   nome         String        @unique
+  /// Inactive categories stay for history; they cannot take new equipment (see equipamento.service).
+  ativo        Boolean       @default(true)
   criadoPorId  Int?
   equipamentos Equipamento[]
   criadoPor    Usuario?      @relation("CategoriaCriadoPor", fields: [criadoPorId], references: [id], onDelete: SetNull)
@@ -24,6 +26,8 @@ model Equipamento {
   quantidadeTotal      Int
   quantidadeDisponivel Int
   quantidadeQuebrada   Int              @default(0)
+  /// Inactive equipment stays in history and exports; it cannot be lent or scheduled.
+  ativo                Boolean          @default(true)
   createdAt            DateTime         @default(now())
   updatedAt            DateTime         @updatedAt
   criadoPorId          Int?
@@ -116,6 +120,8 @@ model Emprestimo {
   /// End of the reserved window / expected return. Optional for immediate loans, required while AGENDADO.
   dataPrevistaDevolucao DateTime?
   observacao      String?
+  /// Required note when an expired schedule is resolved (NAO_RETIRADO, or ABERTO via a late pickup record).
+  notaResolucao   String?
   createdAt       DateTime         @default(now())
   criadoPorId     Int?
   atualizadoPorId Int?
@@ -190,6 +196,8 @@ enum StatusEmprestimo {
   DEVOLVIDO
   /// Future checkout reserving units for [dataAgendada, dataPrevistaDevolucao); becomes ABERTO on pickup confirmation.
   AGENDADO
+  /// Final: the schedule's window ended and nobody picked the units up (resolved by a person, with a note).
+  NAO_RETIRADO
 }
 
 enum TipoOcorrencia {

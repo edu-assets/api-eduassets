@@ -107,8 +107,8 @@ async function rejeitaCom(promessa: Promise<unknown>, status: number, chave: str
 
 describe('atualizarCategoria', () => {
   it('renames inside a transaction and writes an UPDATE audit row', async () => {
-    const t = criarTx({ 'categoria.findUnique': () => ({ id: 4 }), 'categoria.update': () => ({ id: 4, nome: 'Redes' }) });
-    const out = await m.categorias.atualizarCategoria(4, 'Redes', ACTOR);
+    const t = criarTx({ 'categoria.findUnique': () => ({ id: 4 }), 'categoria.findMany': () => [], 'categoria.update': () => ({ id: 4, nome: 'Redes' }) });
+    const out = await m.categorias.atualizarCategoria(4, { nome: 'Redes' }, ACTOR);
     assert.equal(out.nome, 'Redes');
     assert.deepEqual(t.uma('categoria.update').where, { id: 4 });
     assert.deepEqual(t.uma('categoria.update').data, { nome: 'Redes' });
@@ -118,16 +118,17 @@ describe('atualizarCategoria', () => {
   });
   it('404 when missing, without writing', async () => {
     const t = criarTx({ 'categoria.findUnique': () => null });
-    await rejeitaCom(m.categorias.atualizarCategoria(99, 'X', ACTOR), 404, 'backend.categorias.nao_encontrada');
+    await rejeitaCom(m.categorias.atualizarCategoria(99, { nome: 'X' }, ACTOR), 404, 'backend.categorias.nao_encontrada');
     assert.equal(t.tem('categoria.update'), false);
     assert.equal(t.tem('auditLog.create'), false);
   });
   it('409 on a unique-name collision', async () => {
     criarTx({
       'categoria.findUnique': () => ({ id: 4 }),
+      'categoria.findMany': () => [],
       'categoria.update': () => { throw Object.assign(new Error('unique'), { code: 'P2002' }); },
     });
-    await rejeitaCom(m.categorias.atualizarCategoria(4, 'Duplicada', ACTOR), 409, 'backend.categorias.nome_duplicado');
+    await rejeitaCom(m.categorias.atualizarCategoria(4, { nome: 'Duplicada' }, ACTOR), 409, 'backend.categorias.nome_duplicado');
   });
 });
 
