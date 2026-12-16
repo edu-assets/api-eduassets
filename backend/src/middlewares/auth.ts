@@ -11,7 +11,7 @@ import {
 declare global {
   namespace Express {
     interface Request {
-      user?: AppJwtPayload;
+      user?: AppJwtPayload & { nome?: string; responsavelId?: number | null };
     }
   }
 }
@@ -99,6 +99,8 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     sub: usuario.id,
     nivelAcesso: usuario.nivelAcesso,
     sessionVersion: usuario.sessionVersion,
+    nome: usuario.nome,
+    responsavelId: usuario.responsavelId,
     jti: payload.jti,
     iat: payload.iat,
     exp: payload.exp,

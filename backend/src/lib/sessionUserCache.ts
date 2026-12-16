@@ -26,6 +26,9 @@ export type UsuarioSessao = {
   nivelAcesso: 'ADMINISTRADOR' | 'EDITOR';
   sessionVersion: number;
   ativo: boolean;
+  nome: string;
+  /** Teacher link (see lib/professor.ts). */
+  responsavelId: number | null;
 };
 
 type Carregar = (id: number) => Promise<UsuarioSessao | null>;
@@ -87,7 +90,7 @@ export function criarCacheUsuarioSessao(carregar: Carregar, ttlMs = TTL_CACHE_US
 const cache = criarCacheUsuarioSessao((id) =>
   prisma.usuario.findUnique({
     where: { id },
-    select: { id: true, nivelAcesso: true, sessionVersion: true, ativo: true },
+    select: { id: true, nivelAcesso: true, sessionVersion: true, ativo: true, nome: true, responsavelId: true },
   })
 );
 

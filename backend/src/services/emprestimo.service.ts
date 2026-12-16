@@ -18,6 +18,7 @@ import {
   exigirDisponibilidade,
   type Janela,
 } from './disponibilidade.service.js';
+import { fimDoDiaEscolar } from '../config/gradeHoraria.js';
 
 export interface ItemEmprestimoInput {
   equipamentoId: number;
@@ -65,11 +66,13 @@ export interface PlanoRetirada {
  * HORIZONTE_AGENDAMENTO_MS, have a dataPrevistaDevolucao after its start and last at most
  * DURACAO_MAXIMA_AGENDAMENTO_MS (it is never clamped). Otherwise the loan is immediate, as before: the checkout is
  * clamped to the server clock and an optional dataPrevistaDevolucao must lie after both the checkout and now.
+ * With `limiteImediato` (teacher accounts) an immediate loan must have a dataPrevistaDevolucao up to that instant.
  */
 export function planejarRetirada(
   dataRetirada: string | undefined,
   dataPrevistaDevolucao: string | null | undefined,
   agora: number = Date.now(),
+  limiteImediato?: number,
 ): PlanoRetirada {
   const prevista = dataPrevistaDevolucao ? new Date(dataPrevistaDevolucao) : null;
   const solicitada = dataRetirada ? new Date(dataRetirada).getTime() : undefined;
@@ -91,6 +94,10 @@ export function planejarRetirada(
   const retirada = Math.min(solicitada ?? agora, agora);
   if (prevista && (prevista.getTime() <= retirada || prevista.getTime() <= agora)) {
     throw new AppError(400, 'backend.emprestimos.devolucao_prevista_invalida');
+  }
+  if (limiteImediato !== undefined) {
+    if (!prevista) throw new AppError(400, 'backend.emprestimos.devolucao_prevista_obrigatoria');
+    if (prevista.getTime() > limiteImediato) throw new AppError(400, 'backend.emprestimos.devolucao_prevista_alem_do_dia');
   }
   return {
     agendado: false, dataRetirada: new Date(retirada), dataPrevistaDevolucao: prevista,
@@ -144,6 +151,8 @@ export interface FiltrosEmprestimo {
   ate?: Date;
   /** Authenticated callers only: case-insensitive substring of borrower, responsible person or equipment model. */
   q?: string;
+  /** Teacher accounts: `q` matches the equipment model only, so a search never reveals other people's names. */
+  qSomenteEquipamento?: boolean;
 }
 
 export interface ConsultaPaginaEmprestimos {
@@ -177,11 +186,12 @@ export function condicoesFiltroEmprestimos(filtros: FiltrosEmprestimo = {}): Pri
   if (filtros.q) {
     // ILIKE on PostgreSQL: case-insensitive, not accent-insensitive (Prisma has no unaccent support).
     const contem = { contains: filtros.q, mode: 'insensitive' as const };
-    condicoes.push({
+    const porEquipamento = { itens: { some: { equipamento: { modelo: contem } } } };
+    condicoes.push(filtros.qSomenteEquipamento ? porEquipamento : {
       OR: [
         { solicitanteNome: contem },
         { responsavel: { nome: contem } },
-        { itens: { some: { equipamento: { modelo: contem } } } },
+        porEquipamento,
       ],
     });
   }
@@ -268,10 +278,11 @@ async function exigirEquipamentosAtivos(tx: Prisma.TransactionClient, equipament
   if (inativos > 0) throw new AppError(409, 'backend.emprestimos.equipamento_inativo');
 }
 
-export async function criarEmprestimo(dados: EmprestimoCreateInput, actorId: number) {
+/** `prazoNoDiaEscolar` (teacher accounts): an immediate loan must be due by the end of the school day. */
+export async function criarEmprestimo(dados: EmprestimoCreateInput, actorId: number, opcoes: { prazoNoDiaEscolar?: boolean } = {}) {
   const { solicitanteNome, responsavelId, dataRetirada, dataPrevistaDevolucao, observacao, itens } = dados;
   const agora = Date.now();
-  const plano = planejarRetirada(dataRetirada, dataPrevistaDevolucao, agora);
+  const plano = planejarRetirada(dataRetirada, dataPrevistaDevolucao, agora, opcoes.prazoNoDiaEscolar ? fimDoDiaEscolar(agora) : undefined);
 
   return runTransaction(async (tx) => {
     // New loans may not name an inactive responsible person; a missing one is still caught by the foreign key.
@@ -405,6 +416,55 @@ export async function atualizarItensEmprestimo(id: number, itens: ItemEmprestimo
       include: { ...autoriaEmprestimoInclude, responsavel: true, itens: { include: { equipamento: true } } },
     });
     await writeAuditLog(tx, actorId, 'UPDATE', 'Emprestimo', id, ['itens']);
+    return atualizado;
+  });
+}
+
+/**
+ * PATCH /emprestimos/:id/prazo: moves an open loan's expected return ("Estender"). The units still out must stay free
+ * of other loans and schedules until the new time (409 prazo_conflita_reserva). `prazoNoDiaEscolar` (teacher accounts)
+ * caps it at the end of the school day.
+ */
+export async function alterarPrazoEmprestimo(
+  id: number,
+  dataPrevistaDevolucao: string,
+  actorId: number,
+  opcoes: { prazoNoDiaEscolar?: boolean } = {},
+) {
+  const prevista = new Date(dataPrevistaDevolucao).getTime();
+  return runTransaction(async (tx) => {
+    await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM "Emprestimo" WHERE id = ${id} FOR UPDATE`;
+    const emprestimo = await tx.emprestimo.findUnique({ where: { id }, include: { itens: true } });
+    if (!emprestimo) throw new AppError(404, 'backend.emprestimos.nao_encontrado');
+    if (emprestimo.status !== 'ABERTO') throw new AppError(409, 'backend.emprestimos.nao_editavel');
+    const agora = Date.now();
+    if (prevista <= agora || prevista <= emprestimo.dataRetirada.getTime()) {
+      throw new AppError(400, 'backend.emprestimos.devolucao_prevista_invalida');
+    }
+    if (opcoes.prazoNoDiaEscolar && prevista > fimDoDiaEscolar(agora)) {
+      throw new AppError(400, 'backend.emprestimos.devolucao_prevista_alem_do_dia');
+    }
+
+    const pendentes = agruparQuantidades(emprestimo.itens
+      .map((item) => ({ equipamentoId: item.equipamentoId, quantidade: item.quantidade - Math.min(item.quantidade, item.quantidadeDevolvida ?? 0) }))
+      .filter((item) => item.quantidade > 0));
+    if (pendentes.size > 0) {
+      await bloquearEquipamentos(tx, pendentes.keys());
+      const disponibilidade = await carregarDisponibilidade(tx, pendentes.keys(), agora, { excluirEmprestimoId: id });
+      try {
+        exigirDisponibilidade(disponibilidade, pendentes, { inicio: agora, fim: prevista });
+      } catch (error) {
+        if (error instanceof EstoqueInsuficienteError) throw new AppError(409, 'backend.emprestimos.prazo_conflita_reserva');
+        throw error;
+      }
+    }
+
+    const atualizado = await tx.emprestimo.update({
+      where: { id },
+      data: { dataPrevistaDevolucao: new Date(prevista), atualizadoPorId: actorId, atualizadoEm: new Date(agora) },
+      include: { ...autoriaEmprestimoInclude, responsavel: true, itens: { include: { equipamento: true } } },
+    });
+    await writeAuditLog(tx, actorId, 'UPDATE', 'Emprestimo', id, ['dataPrevistaDevolucao']);
     return atualizado;
   });
 }

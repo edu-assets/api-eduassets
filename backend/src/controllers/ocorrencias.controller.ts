@@ -2,10 +2,11 @@ import type { Request, Response } from 'express';
 import { publicOccurrence } from '../lib/publicDto.js';
 import * as ocorrenciasService from '../services/ocorrencia.service.js';
 import { dispararNotificacao } from '../services/notificacao.service.js';
+import { ocorrenciasVisiveis } from '../lib/professor.js';
 
 export async function listar(req: Request, res: Response): Promise<void> {
   if (req.user) {
-    res.json(await ocorrenciasService.listarOcorrencias());
+    res.json(ocorrenciasVisiveis(req.user, await ocorrenciasService.listarOcorrencias()));
     return;
   }
   // Guests never load authorship; the allowlist projection is applied on top.

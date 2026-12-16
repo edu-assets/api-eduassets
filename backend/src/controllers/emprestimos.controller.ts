@@ -3,6 +3,7 @@ import { publicLoan } from '../lib/publicDto.js';
 import * as emprestimosService from '../services/emprestimo.service.js';
 import { dispararNotificacao } from '../services/notificacao.service.js';
 import { emprestimoListQuerySchema } from '../schemas/emprestimo.schema.js';
+import { emprestimosVisiveis, responsavelDoProfessor, semNomesParaProfessor } from '../lib/professor.js';
 
 function responderQueryInvalida(res: Response, detalhes: Array<{ campo: string; mensagem: string }>): void {
   res.status(400).json({ erro: 'backend.validacao.dados_invalidos', detalhes });
@@ -13,6 +14,7 @@ function responderQueryInvalida(res: Response, detalhes: Array<{ campo: string; 
  * - Authenticated, no `paginado`: full array (legacy). Optional status/de/ate/q filters; limit/cursor ignored.
  * - Authenticated, `paginado=1`: { items, nextCursor, limit }, newest dataRetirada first, filters applied.
  * - Guest: always { items, nextCursor, limit } of masked loans; status/de/ate/limit/cursor only, `q` is rejected.
+ * - Teacher account: as authenticated, but other people's loans are masked and `q` matches equipment only.
  */
 export async function listar(req: Request, res: Response): Promise<void> {
   const query = emprestimoListQuerySchema.safeParse(req.query);
@@ -22,13 +24,13 @@ export async function listar(req: Request, res: Response): Promise<void> {
   }
   const { paginado, limit, cursor, status, de, ate, q } = query.data;
   if (req.user) {
-    const filtros = { status, de, ate, q };
+    const filtros = { status, de, ate, q, qSomenteEquipamento: responsavelDoProfessor(req.user) !== null };
     if (!paginado) {
-      res.json(await emprestimosService.listarEmprestimos(filtros));
+      res.json(emprestimosVisiveis(req.user, await emprestimosService.listarEmprestimos(filtros)));
       return;
     }
     const page = await emprestimosService.listarPaginaEmprestimos({ filtros, limit, cursor });
-    res.json({ items: page.items, nextCursor: page.nextCursor, limit });
+    res.json({ items: emprestimosVisiveis(req.user, page.items), nextCursor: page.nextCursor, limit });
     return;
   }
   // Text search matches personal names (borrower, responsible person), which Guest Mode never sees.
@@ -41,7 +43,9 @@ export async function listar(req: Request, res: Response): Promise<void> {
 }
 
 export async function criar(req: Request, res: Response): Promise<void> {
-  const criado = await emprestimosService.criarEmprestimo(req.body, req.user!.sub);
+  const criado = await emprestimosService.criarEmprestimo(req.body, req.user!.sub, {
+    prazoNoDiaEscolar: responsavelDoProfessor(req.user) !== null,
+  });
   // Post-commit and fire-and-forget: push delivery can never delay or fail the request.
   dispararNotificacao({
     tipo: criado.status === 'AGENDADO' ? 'AGENDAMENTO_CRIADO' : 'EMPRESTIMO_CRIADO',
@@ -59,6 +63,13 @@ export async function atualizarItens(req: Request, res: Response): Promise<void>
   res.json(atualizado);
 }
 
+/** PATCH /emprestimos/:id/prazo: new expected return of an open loan (teacher accounts: same school day). */
+export async function alterarPrazo(req: Request, res: Response): Promise<void> {
+  res.json(await emprestimosService.alterarPrazoEmprestimo(Number(req.params.id), req.body.dataPrevistaDevolucao, req.user!.sub, {
+    prazoNoDiaEscolar: responsavelDoProfessor(req.user) !== null,
+  }));
+}
+
 /** PATCH /emprestimos/:id/resolver-expirado: settles a schedule whose window ended (Não retirado / Retirado). */
 export async function resolverExpirado(req: Request, res: Response): Promise<void> {
   const resolvido = await emprestimosService.resolverAgendamentoExpirado(Number(req.params.id), req.body, req.user!.sub);
@@ -68,7 +79,8 @@ export async function resolverExpirado(req: Request, res: Response): Promise<voi
 /** PATCH /emprestimos/:id/confirmar-retirada (no body): a schedule's units leave the shelf now. */
 export async function confirmarRetirada(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);
-  const confirmado = await emprestimosService.confirmarRetirada(id, req.user!.sub);
+  const confirmado = await emprestimosService.confirmarRetirada(id, req.user!.sub)
+    .catch((error: unknown) => { throw semNomesParaProfessor(req.user, error); });
   dispararNotificacao({
     tipo: 'EMPRESTIMO_CRIADO',
     autorId: req.user!.sub,

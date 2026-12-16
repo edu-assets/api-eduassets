@@ -6,6 +6,7 @@ import {
   ocorrenciaUpdateSchema,
   ocorrenciaResolverSchema,
 } from '../schemas/index.js';
+import { bloquearProfessor, exigirOcorrenciaDoProfessor } from '../lib/professor.js';
 import * as ocorrenciasController from '../controllers/ocorrencias.controller.js';
 
 export const ocorrenciasRouter = Router();
@@ -21,6 +22,7 @@ ocorrenciasRouter.patch(
   '/:id',
   requireAuth,
   requireIntParam('id'),
+  exigirOcorrenciaDoProfessor,
   validateBody(ocorrenciaUpdateSchema),
   ocorrenciasController.atualizar
 );
@@ -28,6 +30,7 @@ ocorrenciasRouter.patch(
   '/:id/resolver',
   requireAuth,
   requireIntParam('id'),
+  bloquearProfessor,
   validateBody(ocorrenciaResolverSchema),
   ocorrenciasController.resolver
 );

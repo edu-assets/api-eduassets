@@ -76,6 +76,7 @@ export async function login(loginStr: string, password: string) {
       nome: usuario.nome,
       login: usuario.login,
       nivelAcesso: usuario.nivelAcesso,
+      responsavelId: usuario.responsavelId,
       senhaAlteradaEm,
     },
   };
@@ -94,6 +95,7 @@ export async function obterPerfil(usuarioId: number) {
     nome: usuario.nome,
     login: usuario.login,
     nivelAcesso: usuario.nivelAcesso,
+    responsavelId: usuario.responsavelId,
     senhaAlteradaEm,
   };
 }

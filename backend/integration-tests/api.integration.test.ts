@@ -6,12 +6,13 @@ import { after, before, test } from 'node:test';
 import { app } from '../src/app.js';
 import { prisma } from '../src/lib/prisma.js';
 import { setMailSenderForTests, type MailMessage } from '../src/lib/mailer.js';
+import { fimDoDiaEscolar } from '../src/config/gradeHoraria.js';
 
 const marker = `it-${Date.now()}-${process.pid}`;
 const login = `${marker}@example.invalid`;
 const password = 'Synthetic-Integration-Password-01';
 const integrationOrigin = process.env.CORS_ORIGIN?.split(',').map((origin) => origin.trim()).find(Boolean) ?? 'http://127.0.0.1';
-const rows: { categoryId?: number; responsibleId?: number; equipmentId?: number; secondEquipmentId?: number; userId?: number; targetUserId?: number; loanIds: number[]; occurrenceIds: number[];
+const rows: { categoryId?: number; responsibleId?: number; equipmentId?: number; secondEquipmentId?: number; userId?: number; targetUserId?: number; teacherUserId?: number; loanIds: number[]; occurrenceIds: number[];
   extraEquipmentIds: number[]; extraResponsibleIds: number[]; extraCategoryIds: number[] } = {
   loanIds: [], occurrenceIds: [], extraEquipmentIds: [], extraResponsibleIds: [], extraCategoryIds: [],
 };
@@ -90,9 +91,10 @@ after(async () => {
   if (rows.extraEquipmentIds.length) await prisma.equipamento.deleteMany({ where: { id: { in: rows.extraEquipmentIds } } });
   if (rows.extraResponsibleIds.length) await prisma.responsavel.deleteMany({ where: { id: { in: rows.extraResponsibleIds } } });
   if (rows.extraCategoryIds.length) await prisma.categoria.deleteMany({ where: { id: { in: rows.extraCategoryIds } } });
-  const actorIds = [rows.userId, rows.targetUserId].filter((id): id is number => id !== undefined);
+  const actorIds = [rows.userId, rows.targetUserId, rows.teacherUserId].filter((id): id is number => id !== undefined);
   if (actorIds.length) await prisma.auditLog.deleteMany({ where: { actorId: { in: actorIds } } });
   if (rows.targetUserId) await prisma.usuario.delete({ where: { id: rows.targetUserId } });
+  if (rows.teacherUserId) await prisma.usuario.delete({ where: { id: rows.teacherUserId } });
   if (rows.secondEquipmentId) await prisma.equipamento.delete({ where: { id: rows.secondEquipmentId } });
   if (rows.equipmentId) await prisma.equipamento.delete({ where: { id: rows.equipmentId } });
   if (rows.responsibleId) await prisma.responsavel.delete({ where: { id: rows.responsibleId } });
@@ -847,4 +849,111 @@ test('loan scheduling: time-based availability, confirmation, deletion and capac
   assert.equal(perdedor.body.itens[0].disponivel, 0);
   assert.equal(perdedor.body.agendavel, true);
   assert.equal(await prisma.emprestimo.count({ where: { status: 'AGENDADO', itens: { some: { equipamentoId: tablets } } } }), 1);
+});
+
+test('teacher account: own name forced, own loans only, others masked, deadline inside the school day', async () => {
+  const teacherPassword = 'Synthetic-Teacher-Password-01!';
+  const responsavelProfessor = await prisma.responsavel.create({ data: { nome: `Synthetic Teacher ${marker}`, cargo: 'Professor' } });
+  rows.extraResponsibleIds.push(responsavelProfessor.id);
+  const created = await api('/usuarios', json('POST', {
+    nome: 'Synthetic Teacher', login: `teacher-${marker}@example.invalid`, senha: teacherPassword, nivelAcesso: 'EDITOR',
+    responsavelId: responsavelProfessor.id,
+  }), adminToken);
+  assert.equal(created.status, 201);
+  rows.teacherUserId = created.body.id;
+  // One account per responsible person.
+  const duplicate = await api('/usuarios', json('POST', {
+    nome: 'Synthetic Teacher 2', login: `teacher2-${marker}@example.invalid`, senha: teacherPassword, nivelAcesso: 'EDITOR',
+    responsavelId: responsavelProfessor.id,
+  }), adminToken);
+  assert.equal(duplicate.status, 409);
+
+  const teacherLogin = await api('/auth/login', json('POST', { login: created.body.login, password: teacherPassword }));
+  assert.equal(teacherLogin.status, 200);
+  assert.equal(teacherLogin.body.user.responsavelId, responsavelProfessor.id);
+  const teacher = teacherLogin.sessionCookie!;
+  const capabilities = await api('/auth/session-capabilities');
+  assert.ok(capabilities.body.gradeHoraria.turnos.length > 0);
+
+  // The responsible-person picker only lists the teacher.
+  const responsaveis = await api('/responsaveis', {}, teacher);
+  assert.deepEqual(responsaveis.body.map((r: { id: number }) => r.id), [responsavelProfessor.id]);
+
+  // Someone else's loan (registered by the admin) and one the admin registered for the teacher.
+  const daqui = (ms: number) => new Date(Date.now() + ms).toISOString();
+  const other = await api('/emprestimos', json('POST', {
+    solicitanteNome: `Synthetic student ${marker}`, responsavelId: rows.responsibleId, observacao: 'private note',
+    dataPrevistaDevolucao: daqui(-1 + 2 * 60_000), itens: [{ equipamentoId: rows.equipmentId, quantidade: 1 }],
+  }), adminToken);
+  assert.equal(other.status, 201);
+  rows.loanIds.push(other.body.id);
+  const forTeacher = await api('/emprestimos', json('POST', {
+    solicitanteNome: 'Synthetic Teacher', responsavelId: responsavelProfessor.id,
+    itens: [{ equipamentoId: rows.equipmentId, quantidade: 1 }],
+  }), adminToken);
+  assert.equal(forTeacher.status, 201);
+  rows.loanIds.push(forTeacher.body.id);
+
+  // Lists: own loan in full, the other masked; text search never matches names.
+  const page = await api('/emprestimos?paginado=1&status=ABERTO&limit=100', {}, teacher);
+  const own = page.body.items.find((e: { id: number }) => e.id === forTeacher.body.id);
+  const masked = page.body.items.find((e: { id: number }) => e.id === other.body.id);
+  assert.equal(own.responsavel.id, responsavelProfessor.id);
+  assert.equal(masked.solicitanteNome, 'Convidado');
+  assert.equal(masked.responsavel, null);
+  assert.equal(masked.observacao, null);
+  assert.equal(masked.criadoPor, undefined);
+  const legacy = await api('/emprestimos?status=ABERTO', {}, teacher);
+  assert.equal(legacy.body.find((e: { id: number }) => e.id === other.body.id).solicitanteNome, 'Convidado');
+  const search = await api(`/emprestimos?paginado=1&q=${encodeURIComponent(`Synthetic student ${marker}`)}`, {}, teacher);
+  assert.equal(search.body.items.length, 0);
+
+  // Actions on someone else's loan are refused; on the own loan they work.
+  assert.equal((await api(`/emprestimos/${other.body.id}/devolver`, json('PATCH', {}), teacher)).body.erro, 'backend.emprestimos.somente_proprios');
+  assert.equal((await api(`/emprestimos/${other.body.id}`, json('DELETE'), teacher)).status, 403);
+  assert.equal((await api(`/emprestimos/${other.body.id}/prazo`, json('PATCH', { dataPrevistaDevolucao: daqui(60 * 60_000) }), teacher)).status, 403);
+
+  // Teacher's own immediate loan: name and link forced, forecast required and capped at the end of the school day.
+  const limite = fimDoDiaEscolar(Date.now());
+  const semPrazo = await api('/emprestimos', json('POST', { itens: [{ equipamentoId: rows.equipmentId, quantidade: 1 }] }), teacher);
+  assert.equal(semPrazo.body.erro, 'backend.emprestimos.devolucao_prevista_obrigatoria');
+  const depoisDoDia = await api('/emprestimos', json('POST', {
+    dataPrevistaDevolucao: new Date(limite + 60_000).toISOString(), itens: [{ equipamentoId: rows.equipmentId, quantidade: 1 }],
+  }), teacher);
+  assert.equal(depoisDoDia.body.erro, 'backend.emprestimos.devolucao_prevista_alem_do_dia');
+  if (limite - Date.now() > 10 * 60_000) {
+    const proprio = await api('/emprestimos', json('POST', {
+      solicitanteNome: 'Forged', responsavelId: rows.responsibleId,
+      dataPrevistaDevolucao: new Date(limite - 5 * 60_000).toISOString(), itens: [{ equipamentoId: rows.equipmentId, quantidade: 1 }],
+    }), teacher);
+    assert.equal(proprio.status, 201);
+    rows.loanIds.push(proprio.body.id);
+    const stored = await prisma.emprestimo.findUniqueOrThrow({ where: { id: proprio.body.id } });
+    assert.equal(stored.responsavelId, responsavelProfessor.id);
+    assert.equal(stored.solicitanteNome, 'Synthetic Teacher');
+    // Extend: inside the school day only.
+    assert.equal((await api(`/emprestimos/${proprio.body.id}/prazo`, json('PATCH', { dataPrevistaDevolucao: new Date(limite).toISOString() }), teacher)).status, 200);
+    assert.equal((await api(`/emprestimos/${proprio.body.id}/prazo`, json('PATCH', { dataPrevistaDevolucao: new Date(limite + 60_000).toISOString() }), teacher)).body.erro,
+      'backend.emprestimos.devolucao_prevista_alem_do_dia');
+  }
+
+  const returned = await api(`/emprestimos/${forTeacher.body.id}/devolver`, json('PATCH', {}), teacher);
+  assert.equal(returned.status, 200);
+  assert.equal(returned.body.devolvidoPor.id, rows.teacherUserId);
+
+  // Occurrences: the teacher opens one, cannot resolve it, and sees others' masked.
+  const occurrence = await api('/ocorrencias', json('POST', {
+    equipamentoId: rows.equipmentId, tipo: 'OBSERVACAO', problema: 'Synthetic teacher issue', descricao: 'Synthetic', numeros: [`SYN-${marker}`],
+  }), teacher);
+  assert.equal(occurrence.status, 201);
+  for (const item of occurrence.body) rows.occurrenceIds.push(item.id);
+  assert.equal((await api(`/ocorrencias/${occurrence.body[0].id}/resolver`, json('PATCH', { medidasTomadas: 'Synthetic fix' }), teacher)).status, 403);
+  const adminOccurrence = await api('/ocorrencias', json('POST', {
+    equipamentoId: rows.equipmentId, tipo: 'OBSERVACAO', problema: 'Synthetic staff issue', descricao: 'Synthetic private', numeros: [`SYN2-${marker}`],
+  }), adminToken);
+  for (const item of adminOccurrence.body) rows.occurrenceIds.push(item.id);
+  const occurrences = await api('/ocorrencias', {}, teacher);
+  assert.equal(occurrences.body.find((o: { id: number }) => o.id === adminOccurrence.body[0].id).descricao, '');
+  assert.equal(occurrences.body.find((o: { id: number }) => o.id === occurrence.body[0].id).descricao, 'Synthetic');
+  assert.equal((await api(`/ocorrencias/${adminOccurrence.body[0].id}`, json('PATCH', { descricao: 'x' }), teacher)).status, 403);
 });

@@ -17,6 +17,11 @@ export const emprestimoCreateSchema = z.object({
   itens: z.array(itemEmprestimoSchema).min(1, 'É necessário informar ao menos um item.').max(100, 'O empréstimo pode conter no máximo 100 itens.'),
 });
 
+/** PATCH /emprestimos/:id/prazo ("Estender"): the new expected return of an open loan. */
+export const emprestimoPrazoSchema = z.object({
+  dataPrevistaDevolucao: z.string().max(40).datetime({ offset: true }),
+}).strict();
+
 export const emprestimoUpdateItensSchema = z.object({
   itens: z.array(itemEmprestimoSchema).min(1, 'É necessário informar ao menos um item.').max(100, 'O empréstimo pode conter no máximo 100 itens.'),
 });

@@ -53,6 +53,7 @@ model Responsavel {
   ativo       Boolean      @default(true)
   criadoPorId Int?
   emprestimos Emprestimo[]
+  usuario     Usuario?
   criadoPor   Usuario?     @relation("ResponsavelCriadoPor", fields: [criadoPorId], references: [id], onDelete: SetNull)
 
   @@index([criadoPorId])
@@ -67,10 +68,13 @@ model Usuario {
   ativo           Boolean     @default(true)
   sessionVersion  Int         @default(0)
   rfidTokenHash   String?     @unique
+  /// Teacher account: an EDITOR linked to a responsible person creates and manages only that person's loans.
+  responsavelId   Int?        @unique
   createdById     Int?
   updatedById     Int?
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
+  responsavel     Responsavel? @relation(fields: [responsavelId], references: [id], onDelete: SetNull)
   createdBy       Usuario?    @relation("UsuarioCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   updatedBy       Usuario?    @relation("UsuarioUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
   createdUsers    Usuario[]   @relation("UsuarioCreatedBy")

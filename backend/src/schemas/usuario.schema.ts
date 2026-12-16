@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { positiveDatabaseIdSchema } from './common.schema.js';
 
 export const normalizarLogin = (login: string): string => login.trim().toLowerCase();
 
@@ -16,6 +17,8 @@ export const usuarioCreateSchema = z.object({
   nivelAcesso: z.enum(['ADMINISTRADOR', 'EDITOR'], {
     message: 'Nível de acesso deve ser ADMINISTRADOR ou EDITOR.',
   }),
+  /** Teacher account: the responsible person this login lends as (null = operator). */
+  responsavelId: positiveDatabaseIdSchema.nullable().optional(),
 }).strict();
 
 export const usuarioUpdateSchema = z.object({
@@ -23,6 +26,7 @@ export const usuarioUpdateSchema = z.object({
   login: loginEmailSchema.optional(),
   nivelAcesso: z.enum(['ADMINISTRADOR', 'EDITOR']).optional(),
   ativo: z.boolean().optional(),
+  responsavelId: positiveDatabaseIdSchema.nullable().optional(),
 }).strict().refine((value) => Object.keys(value).length > 0, 'Informe ao menos um campo para atualizar.');
 
 export const usuarioPasswordResetSchema = z.object({ senha: passwordSchema }).strict();

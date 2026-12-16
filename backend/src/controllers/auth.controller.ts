@@ -6,10 +6,15 @@ import { isMailConfigured } from '../lib/mailer.js';
 import { isPushConfigured } from '../lib/webPush.js';
 import { logger } from '../lib/logger.js';
 import * as passwordRecovery from '../services/passwordRecovery.service.js';
+import { GRADE_HORARIA } from '../config/gradeHoraria.js';
 
 export function sessionCapabilities(_req: Request, res: Response): void {
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ cookieSession: true, passwordRecovery: isMailConfigured(), pushNotifications: isPushConfigured() });
+  res.json({
+    cookieSession: true, passwordRecovery: isMailConfigured(), pushNotifications: isPushConfigured(),
+    // School timetable for lesson-based return deadlines (config/gradeHoraria.ts).
+    gradeHoraria: GRADE_HORARIA,
+  });
 }
 
 /** Always 202 with the same body, answered before any lookup, so the response never reveals whether the account exists. */

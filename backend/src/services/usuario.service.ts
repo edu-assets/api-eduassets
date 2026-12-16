@@ -27,14 +27,22 @@ async function writeAudit(tx: Prisma.TransactionClient, actorId: number, action:
   });
 }
 
+/** A teacher link must name an existing responsible person (the unique index rejects a second account for it). */
+async function exigirResponsavel(responsavelId: number | null | undefined): Promise<void> {
+  if (responsavelId == null) return;
+  const existe = await prisma.responsavel.findUnique({ where: { id: responsavelId }, select: { id: true } });
+  if (!existe) throw new AppError(404, 'backend.responsaveis.nao_encontrado');
+}
+
 export async function listarUsuarios() {
   const usuarios = await prisma.usuario.findMany({
     orderBy: { nome: 'asc' },
     select: { id: true, nome: true, login: true, nivelAcesso: true, ativo: true, createdAt: true, rfidTokenHash: true,
-      createdBy: autorSelect, updatedBy: autorSelect },
+      responsavel: { select: { id: true, nome: true } }, createdBy: autorSelect, updatedBy: autorSelect },
   });
   return usuarios.map((u) => ({
     id: u.id, nome: u.nome, login: u.login, nivelAcesso: u.nivelAcesso, ativo: u.ativo,
+    responsavelId: u.responsavel?.id ?? null, responsavel: u.responsavel,
     createdAt: u.createdAt.toISOString(), possuiCartaoRfid: Boolean(u.rfidTokenHash),
     criadoPor: autorResumo(u.createdBy), atualizadoPor: autorResumo(u.updatedBy),
   }));
@@ -45,14 +53,16 @@ export async function criarUsuario(dados: UsuarioCreateSchemaInput, actorId: num
   // Logins are stored normalized and LOWER(login) is unique in the database, so exact equality is enough here.
   const existente = await prisma.usuario.findFirst({ where: { login }, select: { id: true } });
   if (existente) throw new AppError(409, 'backend.geral.registro_duplicado');
+  await exigirResponsavel(dados.responsavelId);
   const passwordHash = await bcrypt.hash(dados.senha, 12);
   try {
     return await prisma.$transaction(async (tx) => {
       const usuario = await tx.usuario.create({
-        data: { nome: dados.nome, login, passwordHash, nivelAcesso: dados.nivelAcesso, createdById: actorId, updatedById: actorId },
-        select: { id: true, nome: true, login: true, nivelAcesso: true, ativo: true, createdAt: true },
+        data: { nome: dados.nome, login, passwordHash, nivelAcesso: dados.nivelAcesso, responsavelId: dados.responsavelId ?? null,
+          createdById: actorId, updatedById: actorId },
+        select: { id: true, nome: true, login: true, nivelAcesso: true, ativo: true, createdAt: true, responsavelId: true },
       });
-      await writeAudit(tx, actorId, 'CREATE', usuario.id, ['nome', 'login', 'nivelAcesso', 'ativo']);
+      await writeAudit(tx, actorId, 'CREATE', usuario.id, ['nome', 'login', 'nivelAcesso', 'ativo', ...(usuario.responsavelId ? ['responsavelId'] : [])]);
       return { ...usuario, createdAt: usuario.createdAt.toISOString(), possuiCartaoRfid: false };
     });
   } catch (error) {
@@ -64,6 +74,7 @@ export async function criarUsuario(dados: UsuarioCreateSchemaInput, actorId: num
 export async function atualizarUsuario(id: number, dados: UsuarioUpdateSchemaInput, actorId: number) {
   const data: Record<string, unknown> = { ...dados, updatedById: actorId };
   if (dados.login !== undefined) data.login = normalizarLogin(dados.login);
+  await exigirResponsavel(dados.responsavelId);
   try {
     return await prisma.$transaction(async (tx) => {
       const changedFields = Object.keys(dados);
@@ -87,11 +98,11 @@ export async function atualizarUsuario(id: number, dados: UsuarioUpdateSchemaInp
       }
       const updated = await tx.usuario.update({
         where: { id }, data,
-        select: { id: true, nome: true, login: true, nivelAcesso: true, ativo: true, updatedAt: true, rfidTokenHash: true },
+        select: { id: true, nome: true, login: true, nivelAcesso: true, ativo: true, updatedAt: true, rfidTokenHash: true, responsavelId: true },
       });
       await writeAudit(tx, actorId, 'UPDATE', id, changedFields);
       return { id: updated.id, nome: updated.nome, login: updated.login, nivelAcesso: updated.nivelAcesso, ativo: updated.ativo,
-        updatedAt: updated.updatedAt.toISOString(), possuiCartaoRfid: Boolean(updated.rfidTokenHash) };
+        responsavelId: updated.responsavelId, updatedAt: updated.updatedAt.toISOString(), possuiCartaoRfid: Boolean(updated.rfidTokenHash) };
     }, { isolationLevel: 'Serializable' });
   } catch (error) {
     if (isUniqueConflict(error)) throw new AppError(409, 'backend.geral.registro_duplicado');
