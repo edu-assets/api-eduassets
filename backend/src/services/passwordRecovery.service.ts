@@ -13,6 +13,7 @@ import { normalizarLogin } from '../schemas/usuario.schema.js';
 
 export const RESET_TOKEN_TTL_MINUTES = 30;
 export const CONVITE_TTL_DIAS = 7;
+export const CONVITE_TTL_MS = CONVITE_TTL_DIAS * 24 * 60 * 60 * 1000;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const LINK_INVALIDO = 'backend.auth.link_recuperacao_invalido';
 
@@ -95,15 +96,17 @@ export async function solicitarRecuperacao(login: string, idioma: Idioma = 'pt')
   if (!EMAIL_PATTERN.test(normalizado)) return false;
   const usuario = await prisma.usuario.findFirst({
     where: { login: normalizado, ativo: true }, // stored normalized: exact match uses the unique index
-    select: { id: true, nome: true, login: true },
+    select: { id: true, nome: true, login: true, convitePendente: true },
   });
   if (!usuario) return false;
 
   const token = await prisma.$transaction(async (tx) => {
-    const novo = await emitirLinkDeSenha(tx, usuario.id, RESET_TOKEN_TTL_MINUTES * 60 * 1000);
+    const novo = await emitirLinkDeSenha(tx, usuario.id, usuario.convitePendente ? CONVITE_TTL_MS : RESET_TOKEN_TTL_MINUTES * 60 * 1000);
     await writeAuditLog(tx, usuario.id, 'PASSWORD_RESET_REQUEST', 'Usuario', usuario.id, []);
     return novo;
   });
+  // The new link replaces the invitation, so it has to be one: same text, same 7 days.
+  if (usuario.convitePendente) return enviarConvite(usuario, token, idioma);
 
   const appUrl = getAppPublicUrl();
   const conteudo = montarEmailRecuperacao({

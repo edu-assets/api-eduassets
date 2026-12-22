@@ -91,9 +91,11 @@ export const passwordRecoveryAccountRateLimiter = rateLimit({
   message: { erro: 'backend.seguranca.muitas_solicitacoes_recuperacao' },
 });
 
+// Successes do not count: a whole staff room may accept its invitations behind one school address.
 export const passwordResetRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
+  skipSuccessfulRequests: true,
   standardHeaders: true,
   legacyHeaders: false,
   message: { erro: 'backend.seguranca.muitas_tentativas_senha' },

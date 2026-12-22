@@ -74,9 +74,12 @@ export function validarReservaDoProfessor(janela: Janela, quantidades: ReadonlyM
   }
 }
 
-/** Locks the responsible person's row, so two simultaneous requests cannot both take the last slot. */
+/**
+ * Locks the responsible person's row, so two simultaneous requests cannot both take the last slot. NO KEY: a loan being
+ * inserted for the same person (foreign key check) does not have to wait, which could end in a deadlock.
+ */
 async function exigirVagaDeReserva(tx: Prisma.TransactionClient, responsavelId: number, agora: number): Promise<void> {
-  await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM "Responsavel" WHERE id = ${responsavelId} FOR UPDATE`;
+  await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM "Responsavel" WHERE id = ${responsavelId} FOR NO KEY UPDATE`;
   const futuras = await tx.emprestimo.count({
     where: { responsavelId, status: 'AGENDADO', dataPrevistaDevolucao: { gt: new Date(agora) } },
   });

@@ -2,7 +2,7 @@ import type { Request, Response } from 'express';
 import { publicOccurrence } from '../lib/publicDto.js';
 import * as ocorrenciasService from '../services/ocorrencia.service.js';
 import { dispararNotificacao } from '../services/notificacao.service.js';
-import { ocorrenciasVisiveis, semNomesDeAgendamentos } from '../lib/professor.js';
+import { ocorrenciasVisiveis, responsavelDoProfessor, semNomesDeAgendamentos } from '../lib/professor.js';
 
 export async function listar(req: Request, res: Response): Promise<void> {
   if (req.user) {
@@ -31,8 +31,8 @@ export async function criar(req: Request, res: Response): Promise<void> {
 
 export async function atualizar(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);
-  const atualizada = await ocorrenciasService.atualizarOcorrencia(id, req.body, req.user!.sub);
-  res.json(semNomesDeAgendamentos(req.user, [atualizada])[0]);
+  const atualizada = await ocorrenciasService.atualizarOcorrencia(id, req.body, req.user!.sub, responsavelDoProfessor(req.user) !== null);
+  res.json(semNomesDeAgendamentos(req.user, ocorrenciasVisiveis(req.user, [atualizada]) as [typeof atualizada])[0]);
 }
 
 export async function resolver(req: Request, res: Response): Promise<void> {

@@ -71,10 +71,19 @@ export function emprestimosVisiveis<T extends EmprestimoCompleto>(user: Request[
   return emprestimos.map((emprestimo) => (emprestimo.responsavelId === responsavelId ? emprestimo : emprestimoDeOutro(emprestimo, agora)));
 }
 
-/** Occurrence list for the caller: a teacher sees in full only the occurrences they opened. */
-export function ocorrenciasVisiveis<T extends Parameters<typeof publicOccurrence>[0]>(user: Request['user'], ocorrencias: T[]) {
-  if (responsavelDoProfessor(user) === null) return ocorrencias;
-  return ocorrencias.map((ocorrencia) => (ocorrencia.criadoPorId === user!.sub ? ocorrencia : publicOccurrence(ocorrencia)));
+/**
+ * Occurrence list for the caller: a teacher sees in full only the occurrences they opened, and the linked loan only
+ * while it is theirs (staff may have corrected its responsible person since).
+ */
+export function ocorrenciasVisiveis<T extends Parameters<typeof publicOccurrence>[0] & { emprestimo?: { responsavel: { id: number } } | null }>(
+  user: Request['user'], ocorrencias: T[],
+) {
+  const responsavelId = responsavelDoProfessor(user);
+  if (responsavelId === null) return ocorrencias;
+  return ocorrencias.map((ocorrencia) => {
+    if (ocorrencia.criadoPorId !== user!.sub) return publicOccurrence(ocorrencia);
+    return ocorrencia.emprestimo && ocorrencia.emprestimo.responsavel.id !== responsavelId ? { ...ocorrencia, emprestimo: null } : ocorrencia;
+  });
 }
 
 /**

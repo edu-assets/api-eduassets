@@ -192,8 +192,11 @@ export async function criarOcorrencias(dados: OcorrenciaCreateInput, actorId: nu
 /**
  * Edits an occurrence. Changing `tipo` (only while it is open) moves the unit accordingly: on or off the shelf, in or
  * out of the broken count. Returns `agendamentosAfetados` like a new occurrence.
+ *
+ * A teacher (`professor`) may report something worse, never put the unit back on the shelf or touch a resolved record:
+ * that would be resolving it.
  */
-export async function atualizarOcorrencia(id: number, dados: OcorrenciaUpdateInput, actorId: number) {
+export async function atualizarOcorrencia(id: number, dados: OcorrenciaUpdateInput, actorId: number, professor = false) {
   const { tipo, problema, descricao, numero, medidasTomadas } = dados;
 
   return runTransaction(async (tx) => {
@@ -204,6 +207,10 @@ export async function atualizarOcorrencia(id: number, dados: OcorrenciaUpdateInp
     const novoTipo = tipo ?? atual.tipo;
     const mudouTipo = novoTipo !== atual.tipo;
     if (mudouTipo && atual.status !== 'ABERTO') throw new AppError(409, 'backend.ocorrencias.ja_resolvida');
+    const volta = tiraDaPrateleira(atual.tipo) && !tiraDaPrateleira(novoTipo);
+    if (professor && (volta || atual.status !== 'ABERTO' || (medidasTomadas ?? atual.medidasTomadas) !== atual.medidasTomadas)) {
+      throw new AppError(403, 'backend.ocorrencias.somente_equipe');
+    }
 
     const sai = tiraDaPrateleira(novoTipo) && !tiraDaPrateleira(atual.tipo);
     const mudouNumero = numero !== undefined && chaveNumero(numero) !== chaveNumero(atual.numero);
@@ -216,7 +223,6 @@ export async function atualizarOcorrencia(id: number, dados: OcorrenciaUpdateInp
         await exigirEquipamentoAtivo(tx, equipamentoId);
         await decrementarComSeguranca(tx, new Map([[equipamentoId, 1]]));
       }
-      const volta = tiraDaPrateleira(atual.tipo) && !tiraDaPrateleira(novoTipo);
       const quebradas = Number(novoTipo === 'QUEBRADO') - Number(atual.tipo === 'QUEBRADO');
       if (volta || quebradas !== 0) {
         await tx.equipamento.update({

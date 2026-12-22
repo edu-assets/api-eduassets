@@ -88,6 +88,11 @@ test('loan and occurrence lists: own records in full, others masked, staff uncha
   assert.equal(vistas[0], ocorrencias[0]);
   assert.equal(vistas[1].descricao, '');
   assert.equal(ocorrenciasVisiveis(usuario({}), ocorrencias), ocorrencias);
+
+  // The linked loan shows only while it is the teacher's.
+  const comEmprestimo = (id: number) => ({ id: 3, criadoPorId: 7, equipamento: null, emprestimo: { id: 5, solicitanteNome: 'Aluno Bruno', responsavel: { id, nome: 'R' } } }) as any;
+  assert.equal((ocorrenciasVisiveis(professor, [comEmprestimo(3)]) as any[])[0].emprestimo.id, 5);
+  assert.equal((ocorrenciasVisiveis(professor, [comEmprestimo(9)]) as any[])[0].emprestimo, null);
 });
 
 test('teacher search matches equipment only', () => {

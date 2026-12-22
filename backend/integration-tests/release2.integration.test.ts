@@ -164,6 +164,22 @@ test('correcting the address of an invited person cancels the link sent to the w
   assert.doesNotMatch(aviso.text, /redefinir-senha=/);
 });
 
+test('an invitation dies with a deactivation, and a recovery request renews it for 7 days', async () => {
+  const login = `reativada-${marker}@example.invalid`;
+  emails = [];
+  const { body: { id } } = await api('POST', '/usuarios', { nome: 'Reativada', login, nivelAcesso: 'EDITOR' }, admin);
+  const antigo = tokenDoEmail(await esperarEmail((m) => m.to === login));
+  for (const ativo of [false, true]) assert.equal((await api('PATCH', `/usuarios/${id}`, { ativo }, admin)).status, 200);
+  assert.equal((await api('POST', '/auth/senha/redefinir', { token: antigo, senha })).status, 400);
+
+  emails = [];
+  await api('POST', '/auth/senha/recuperar', { login });
+  const novo = tokenDoEmail(await esperarEmail((m) => m.to === login));
+  const { expiresAt } = await prisma.passwordResetToken.findFirstOrThrow({ where: { usuarioId: id } });
+  assert.ok(expiresAt.getTime() > Date.now() + 6 * DIA);
+  assert.equal((await api('POST', '/auth/senha/redefinir', { token: novo, senha })).status, 204);
+});
+
 test('teacher list: creates, reuses the person already registered and reports refused rows', async () => {
   const existente = await prisma.responsavel.create({ data: { nome: `Bia Lima ${marker}`, cargo: 'Professora' } });
   const pessoas = [
@@ -233,6 +249,19 @@ test('changing the type of an occurrence moves the unit on and off the shelf', a
     assert.equal((await api('PATCH', `/ocorrencias/${ocorrencia.id}`, { tipo }, admin)).status, 200, tipo);
     assert.deepEqual(await estoque(eq.id), { quantidadeTotal: 5, quantidadeDisponivel: disponivel, quantidadeQuebrada: quebrada }, tipo);
   }
+});
+
+test('a teacher can report something worse, never put the unit back on the shelf', async () => {
+  const eq = await novoEquipamento(5);
+  const { body: [ocorrencia] } = await api('POST', '/ocorrencias', { equipamentoId: eq.id, tipo: 'OBSERVACAO', problema: 'p', descricao: 'd', numeros: ['1'] }, professor);
+  const editar = (corpo: object) => api('PATCH', `/ocorrencias/${ocorrencia.id}`, corpo, professor);
+  assert.equal((await editar({ tipo: 'QUEBRADO' })).status, 200);
+  assert.equal((await editar({ tipo: 'OBSERVACAO' })).body.erro, 'backend.ocorrencias.somente_equipe');
+  assert.equal((await editar({ medidasTomadas: 'consertei' })).status, 403);
+  assert.equal((await editar({ tipo: 'MANUTENCAO', descricao: 'e' })).status, 200);
+  assert.deepEqual(await estoque(eq.id), { quantidadeTotal: 5, quantidadeDisponivel: 4, quantidadeQuebrada: 0 });
+  assert.equal((await api('PATCH', `/ocorrencias/${ocorrencia.id}/resolver`, { medidasTomadas: 'ok' }, editor)).status, 200);
+  assert.equal((await editar({ descricao: 'f' })).status, 403, 'resolved records are left to the staff');
 });
 
 test('loan corrections: who and pickup time; retroactive and reduction limits per role', async () => {

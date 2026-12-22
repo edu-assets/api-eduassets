@@ -10,11 +10,10 @@ import { normalizarLogin, type UsuarioCreateSchemaInput, type UsuarioUpdateSchem
 import { isMailConfigured } from '../lib/mailer.js';
 import { anotarMudanca } from '../lib/changeFeed.js';
 import { normalizarNome } from './equipamento.service.js';
-import { avisarConta, CONVITE_TTL_DIAS, emitirLinkDeSenha, enviarConvite, type Idioma } from './passwordRecovery.service.js';
+import { avisarConta, CONVITE_TTL_MS, emitirLinkDeSenha, enviarConvite, type Idioma } from './passwordRecovery.service.js';
 import type { UsuarioLoteSchemaInput } from '../schemas/usuario.schema.js';
 import type { Prisma } from '@prisma/client';
 
-const CONVITE_TTL_MS = CONVITE_TTL_DIAS * 24 * 60 * 60 * 1000;
 /** Not a bcrypt hash, so no password matches it until the person chooses one. */
 const SEM_SENHA = 'convite-pendente';
 const CONVITES_POR_VEZ = 5;
@@ -197,6 +196,8 @@ export async function atualizarUsuario(id: number, { idioma = 'pt', ...dados }: 
         where: { id }, data,
         select: { id: true, nome: true, login: true, nivelAcesso: true, ativo: true, convitePendente: true, updatedAt: true, rfidTokenHash: true, responsavelId: true },
       });
+      // A link already sent must not work again if the account is reactivated later.
+      if (desativando) await tx.passwordResetToken.deleteMany({ where: { usuarioId: id } });
       if (dados.login !== undefined && updated.login !== before.login) {
         // Links already sent went to the old address: they must not set the password of this account any more.
         await tx.passwordResetToken.deleteMany({ where: { usuarioId: id } });
