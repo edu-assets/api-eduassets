@@ -10,7 +10,7 @@
 
 ## Overview
 
-The application supports equipment loans and returns, stock/history views, equipment occurrences, administrative CRUD, exports, and optional RFID login. Access levels include read-only Guest, Editor, and Administrator. The current browser client uses TypeScript and native DOM rendering; React remains a roadmap item, not a current dependency.
+The application supports equipment loans and returns, stock/history views, equipment occurrences, administrative CRUD, exports, and optional RFID login. Access levels include read-only Guest, Editor, and Administrator. The current browser client uses React, TypeScript, Tailwind CSS and Vite.
 
 ## Repository map
 

@@ -6,9 +6,10 @@ import { logger } from './lib/logger.js';
 import { getRuntimeConfig } from './config/runtimeConfig.js';
 import { prisma } from './lib/prisma.js';
 import { iniciarLembretes } from './lib/lembretes.js';
-import { iniciarRetencao } from './services/retencao.service.js';
+import { iniciarRetencao, mesesDeRetencao } from './services/retencao.service.js';
 
 const { port: PORT, host: HOST } = getRuntimeConfig();
+mesesDeRetencao(); // an invalid value stops the start, not a server already taking requests
 
 const server = createServer(app);
 if (process.env.RFID_BRIDGE_ENABLED === 'true') {

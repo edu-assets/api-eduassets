@@ -10,7 +10,7 @@
 
 ## Visão geral
 
-A aplicação oferece empréstimos e devoluções de equipamentos, consultas de estoque/histórico, ocorrências, CRUD administrativo, exportações e login RFID opcional. Os níveis de acesso incluem Convidado somente leitura, Editor e Administrador. O cliente atual usa TypeScript e renderização nativa do DOM; React continua no roadmap, não é uma dependência atual.
+A aplicação oferece empréstimos e devoluções de equipamentos, consultas de estoque/histórico, ocorrências, CRUD administrativo, exportações e login RFID opcional. Os níveis de acesso incluem Convidado somente leitura, Editor e Administrador. O cliente atual usa React, TypeScript, Tailwind CSS e Vite.
 
 ## Mapa dos repositórios
 
