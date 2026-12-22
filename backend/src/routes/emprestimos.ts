@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { optionalAuth, requireAdmin, requireAuth } from '../middlewares/auth.js';
 import { validateBody, requireIntParam } from '../middlewares/validate.js';
 import { exigirEmprestimoDoProfessor, preencherEmprestimoDoProfessor } from '../lib/professor.js';
-import { emprestimoCreateSchema, emprestimoUpdateItensSchema, emprestimoReturnSchema, emprestimoReopenSchema, emprestimoResolverExpiradoSchema, emprestimoPrazoSchema } from '../schemas/index.js';
+import { emprestimoCreateSchema, emprestimoUpdateItensSchema, emprestimoReturnSchema, emprestimoReopenSchema, emprestimoResolverExpiradoSchema, emprestimoPrazoSchema, emprestimoDadosSchema, emprestimoAgendamentoSchema } from '../schemas/index.js';
 import * as emprestimosController from '../controllers/emprestimos.controller.js';
 
 export const emprestimosRouter = Router();
@@ -23,6 +23,24 @@ emprestimosRouter.patch(
   validateBody(emprestimoUpdateItensSchema),
   emprestimosController.atualizarItens
 );
+emprestimosRouter.patch(
+  '/:id/dados',
+  requireAuth,
+  requireIntParam('id'),
+  exigirEmprestimoDoProfessor,
+  validateBody(emprestimoDadosSchema),
+  emprestimosController.corrigirDados
+);
+
+emprestimosRouter.patch(
+  '/:id/agendamento',
+  requireAuth,
+  requireIntParam('id'),
+  exigirEmprestimoDoProfessor,
+  validateBody(emprestimoAgendamentoSchema),
+  emprestimosController.alterarAgendamento
+);
+
 emprestimosRouter.patch(
   '/:id/prazo',
   requireAuth,

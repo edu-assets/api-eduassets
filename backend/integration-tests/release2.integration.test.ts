@@ -1,0 +1,333 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import type { Server } from 'node:http';
+import bcrypt from 'bcrypt';
+import { after, before, test } from 'node:test';
+import { app } from '../src/app.js';
+import { prisma } from '../src/lib/prisma.js';
+import { setMailSenderForTests, type MailMessage } from '../src/lib/mailer.js';
+import { fimDoDiaEscolar } from '../src/config/gradeHoraria.js';
+import { LIMITES_PROFESSOR } from '../src/config/limitesProfessor.js';
+import { anonimizarEmprestimosAntigos } from '../src/services/retencao.service.js';
+
+/** Rules added in 2.0.0, over HTTP against a real database. */
+const marker = `r2-${Date.now()}-${process.pid}`;
+const senha = 'Synthetic-Release2-Password-01';
+const origin = process.env.CORS_ORIGIN?.split(',')[0].trim() || 'http://127.0.0.1';
+const MIN = 60_000;
+const H = 60 * MIN;
+const DIA = 24 * H;
+const daqui = (ms: number) => new Date(Date.now() + ms).toISOString();
+
+let server: Server;
+let baseUrl: string;
+let admin = '';
+let editor = '';
+let professor = '';
+let categoriaId: number;
+let responsavelId: number;
+let professorResponsavelId: number;
+let emails: MailMessage[] = [];
+
+async function api(method: string, path: string, corpo?: unknown, cookie?: string) {
+  const response = await fetch(`${baseUrl}${path}`, {
+    method,
+    headers: { 'content-type': 'application/json', 'accept-language': 'pt-BR', origin, ...(cookie ? { cookie } : {}) },
+    ...(corpo === undefined ? {} : { body: JSON.stringify(corpo) }),
+  });
+  return {
+    status: response.status,
+    body: response.status === 204 ? null : await response.json() as any, // eslint-disable-line @typescript-eslint/no-explicit-any
+    cookie: response.headers.get('set-cookie')?.split(';', 1)[0] ?? '',
+  };
+}
+
+async function entrar(login: string, password = senha) {
+  return api('POST', '/auth/login', { login, password });
+}
+
+async function criarConta(papel: string, dados: { nivelAcesso: 'ADMINISTRADOR' | 'EDITOR'; responsavelId?: number }) {
+  const login = `${papel}-${marker}@example.invalid`;
+  await prisma.usuario.create({ data: { nome: `Synthetic ${papel}`, login, passwordHash: await bcrypt.hash(senha, 4), ...dados } });
+  const sessao = await entrar(login);
+  assert.equal(sessao.status, 200);
+  return sessao.cookie;
+}
+
+let modelos = 0;
+async function novoEquipamento(total: number) {
+  modelos += 1;
+  return prisma.equipamento.create({ data: { categoriaId, modelo: `Modelo ${modelos} ${marker}`, quantidadeTotal: total, quantidadeDisponivel: total } });
+}
+const estoque = (id: number) => prisma.equipamento.findUniqueOrThrow({
+  where: { id }, select: { quantidadeTotal: true, quantidadeDisponivel: true, quantidadeQuebrada: true } });
+
+async function emprestar(equipamentoId: number, quantidade: number, extra: Record<string, unknown> = {}, cookie = admin) {
+  return api('POST', '/emprestimos', { solicitanteNome: 'Aluno Sintético', responsavelId, itens: [{ equipamentoId, quantidade }], ...extra }, cookie);
+}
+/** Mail is sent after the response in some flows. */
+async function esperarEmail(filtro: (m: MailMessage) => boolean): Promise<MailMessage> {
+  for (let i = 0; i < 100; i += 1) {
+    const achado = emails.find(filtro);
+    if (achado) return achado;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error('email not sent');
+}
+const tokenDoEmail = (m: MailMessage) => /#redefinir-senha=([\w-]+)/.exec(m.text)![1];
+
+before(async () => {
+  categoriaId = (await prisma.categoria.create({ data: { nome: `Categoria ${marker}` } })).id;
+  responsavelId = (await prisma.responsavel.create({ data: { nome: `Responsável ${marker}`, cargo: 'Coordenação' } })).id;
+  professorResponsavelId = (await prisma.responsavel.create({ data: { nome: `Professor ${marker}`, cargo: 'Professor' } })).id;
+  server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('no address');
+  baseUrl = `http://127.0.0.1:${address.port}`;
+  setMailSenderForTests(async (message) => { emails.push(message); });
+  admin = await criarConta('admin', { nivelAcesso: 'ADMINISTRADOR' });
+  editor = await criarConta('editor', { nivelAcesso: 'EDITOR' });
+  professor = await criarConta('professor', { nivelAcesso: 'EDITOR', responsavelId: professorResponsavelId });
+});
+
+after(async () => {
+  setMailSenderForTests(null);
+  if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+  const doTeste = { endsWith: marker };
+  const equipamentos = { equipamento: { modelo: doTeste } };
+  await prisma.ocorrencia.deleteMany({ where: equipamentos });
+  const emprestimos = await prisma.itemEmprestimo.findMany({ where: equipamentos, select: { emprestimoId: true } });
+  await prisma.itemEmprestimo.deleteMany({ where: equipamentos });
+  await prisma.emprestimo.deleteMany({ where: { id: { in: emprestimos.map((i) => i.emprestimoId) } } });
+  await prisma.equipamento.deleteMany({ where: { modelo: doTeste } });
+  const usuarios = (await prisma.usuario.findMany({ where: { login: { endsWith: `${marker}@example.invalid` } }, select: { id: true } })).map((u) => u.id);
+  await prisma.auditLog.deleteMany({ where: { actorId: { in: usuarios } } });
+  await prisma.usuario.deleteMany({ where: { id: { in: usuarios } } });
+  await prisma.responsavel.deleteMany({ where: { nome: doTeste } });
+  await prisma.categoria.deleteMany({ where: { id: categoriaId } });
+  await prisma.$disconnect();
+});
+
+test('a session sent as Bearer is refused; login needs a trusted Origin', async () => {
+  const jwt = admin.split('=')[1];
+  assert.equal((await fetch(`${baseUrl}/auth/me`, { headers: { authorization: `Bearer ${jwt}` } })).status, 401);
+  const semOrigem = await fetch(`${baseUrl}/auth/login`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login: 'x@example.invalid', password: 'x' }) });
+  assert.equal(semOrigem.status, 403);
+});
+
+test('invitation: no password works until the person chooses one, the link is single use', async () => {
+  const login = `convidada-${marker}@example.invalid`;
+  const criada = await api('POST', '/usuarios', { nome: 'Convidada', login, nivelAcesso: 'EDITOR' }, admin);
+  assert.equal(criada.status, 201);
+  assert.equal(criada.body.convitePendente, true);
+  assert.equal(criada.body.conviteEnviado, true);
+  assert.equal('passwordHash' in criada.body, false);
+  assert.equal((await entrar(login, 'convite-pendente')).status, 401);
+
+  const primeiro = tokenDoEmail(await esperarEmail((m) => m.to === login));
+  emails = [];
+  assert.deepEqual((await api('POST', `/usuarios/${criada.body.id}/convite`, {}, admin)).body, { conviteEnviado: true });
+  const segundo = tokenDoEmail(await esperarEmail((m) => m.to === login));
+  assert.equal((await api('POST', '/auth/senha/redefinir', { token: primeiro, senha })).status, 400, 'a new invitation cancels the old link');
+
+  emails = [];
+  assert.equal((await api('POST', '/auth/senha/redefinir', { token: segundo, senha })).status, 204);
+  assert.equal((await entrar(login)).status, 200);
+  assert.equal(emails.length, 0, 'the first password is not announced as a change');
+  assert.equal((await api('POST', `/usuarios/${criada.body.id}/convite`, {}, admin)).body.erro, 'backend.usuarios.convite_nao_pendente');
+  const lista = await api('GET', '/usuarios', undefined, admin);
+  assert.equal(lista.body.find((u: { id: number }) => u.id === criada.body.id).convitePendente, false);
+});
+
+test('correcting the address of an invited person cancels the link sent to the wrong one', async () => {
+  const errado = `errado-${marker}@example.invalid`;
+  const certo = `certo-${marker}@example.invalid`;
+  emails = [];
+  const criada = await api('POST', '/usuarios', { nome: 'Endereço', login: errado, nivelAcesso: 'EDITOR' }, admin);
+  const antigo = tokenDoEmail(await esperarEmail((m) => m.to === errado));
+  const corrigida = await api('PATCH', `/usuarios/${criada.body.id}`, { login: certo }, admin);
+  assert.equal(corrigida.body.conviteEnviado, true);
+  assert.equal((await api('POST', '/auth/senha/redefinir', { token: antigo, senha })).status, 400);
+  const novo = tokenDoEmail(await esperarEmail((m) => m.to === certo));
+  assert.equal((await api('POST', '/auth/senha/redefinir', { token: novo, senha })).status, 204);
+
+  // From here on it is a normal account: password reset and login change are announced to its owner.
+  emails = [];
+  assert.equal((await api('POST', `/usuarios/${criada.body.id}/password-reset`, { senha: `${senha}-x` }, admin)).status, 204);
+  assert.match((await esperarEmail((m) => m.to === certo)).subject, /redefinida/);
+  emails = [];
+  await api('PATCH', `/usuarios/${criada.body.id}`, { login: `terceiro-${marker}@example.invalid` }, admin);
+  const aviso = await esperarEmail((m) => m.to === certo);
+  assert.match(aviso.subject, /login foi alterado/);
+  assert.doesNotMatch(aviso.text, /redefinir-senha=/);
+});
+
+test('teacher list: creates, reuses the person already registered and reports refused rows', async () => {
+  const existente = await prisma.responsavel.create({ data: { nome: `Bia Lima ${marker}`, cargo: 'Professora' } });
+  const pessoas = [
+    { nome: `Ana Souza ${marker}`, login: `ana-${marker}@example.invalid` },
+    { nome: `  bia  lima ${marker}`, login: `bia-${marker}@example.invalid` },
+    { nome: `Professor ${marker}`, login: `outro-${marker}@example.invalid` },
+    { nome: `Caio ${marker}`, login: `ana-${marker}@example.invalid` },
+  ];
+  const { status, body } = await api('POST', '/usuarios/lote', { pessoas }, admin);
+  assert.equal(status, 200);
+  assert.deepEqual(body.resultado.map((r: { erro: string | null }) => r.erro),
+    [null, null, 'backend.usuarios.responsavel_com_conta', 'backend.geral.registro_duplicado']);
+  assert.deepEqual(body.resultado.map((r: { conviteEnviado: boolean }) => r.conviteEnviado), [true, true, false, false]);
+  const bia = await prisma.usuario.findUniqueOrThrow({ where: { id: body.resultado[1].usuarioId } });
+  assert.equal(bia.responsavelId, existente.id);
+  assert.equal(await prisma.responsavel.count({ where: { nome: `Caio ${marker}` } }), 0, 'a refused row leaves nothing behind');
+  const repetida = await api('POST', '/usuarios/lote', { pessoas: pessoas.slice(0, 2) }, admin);
+  assert.ok(repetida.body.resultado.every((r: { erro: string | null }) => r.erro !== null));
+  assert.equal((await api('POST', '/usuarios/lote', { pessoas }, editor)).status, 403);
+});
+
+test('responsible people: no duplicates, no deactivation with pending loans, linked account reported', async () => {
+  const duplicado = await api('POST', '/responsaveis', { nome: `RESPONSÁVEL  ${marker}`, cargo: 'X' }, admin);
+  assert.equal(duplicado.body.erro, 'backend.responsaveis.nome_duplicado');
+  const eq = await novoEquipamento(3);
+  const emprestimo = await emprestar(eq.id, 1, { responsavelId: professorResponsavelId });
+  const recusado = await api('PATCH', `/responsaveis/${professorResponsavelId}`, { ativo: false }, admin);
+  assert.equal(recusado.body.erro, 'backend.responsaveis.desativar_em_uso');
+  await api('PATCH', `/emprestimos/${emprestimo.body.id}/devolver`, {}, admin);
+  const desativado = await api('PATCH', `/responsaveis/${professorResponsavelId}`, { ativo: false }, admin);
+  assert.equal(desativado.status, 200);
+  assert.equal(desativado.body.usuario.ativo, true);
+  await api('PATCH', `/responsaveis/${professorResponsavelId}`, { ativo: true }, admin);
+});
+
+test('return with a problem opens a linked occurrence; write-off is admin only and lowers the total', async () => {
+  const eq = await novoEquipamento(10);
+  const emprestimo = await emprestar(eq.id, 4);
+  const semExcesso = await api('PATCH', `/emprestimos/${emprestimo.body.id}/devolver`, {
+    itens: [{ equipamentoId: eq.id, quantidade: 1 }],
+    problemas: [1, 2].map((n) => ({ equipamentoId: eq.id, tipo: 'QUEBRADO', numero: `${n}`, problema: 'Tela', descricao: 'Trincada' })),
+  }, admin);
+  assert.equal(semExcesso.body.erro, 'backend.emprestimos.problema_excede_devolvido');
+  assert.equal((await estoque(eq.id)).quantidadeDisponivel, 6, 'a refused return changes nothing');
+
+  const devolvido = await api('PATCH', `/emprestimos/${emprestimo.body.id}/devolver`, {
+    problemas: [{ equipamentoId: eq.id, tipo: 'QUEBRADO', numero: '07', problema: 'Tela', descricao: 'Trincada' }],
+  }, admin);
+  assert.equal(devolvido.status, 200);
+  assert.deepEqual(await estoque(eq.id), { quantidadeTotal: 10, quantidadeDisponivel: 9, quantidadeQuebrada: 1 });
+  const [ocorrencia] = devolvido.body.ocorrencias;
+  const lista = await api('GET', '/ocorrencias', undefined, admin);
+  assert.equal(lista.body.find((o: { id: number }) => o.id === ocorrencia.id).emprestimo.id, emprestimo.body.id);
+  assert.equal((await api('PATCH', `/emprestimos/${emprestimo.body.id}/reabrir`, {}, admin)).body.erro, 'backend.emprestimos.reabrir_com_ocorrencia');
+
+  const mesma = await api('POST', '/ocorrencias', { equipamentoId: eq.id, tipo: 'MANUTENCAO', problema: 'p', descricao: 'd', numeros: ['7'] }, admin);
+  assert.equal(mesma.body.erro, 'backend.ocorrencias.numero_ja_aberto');
+  assert.equal((await api('PATCH', `/ocorrencias/${ocorrencia.id}/resolver`, { medidasTomadas: 'x', desfecho: 'BAIXA' }, editor)).body.erro, 'backend.ocorrencias.baixa_somente_admin');
+  assert.equal((await api('PATCH', `/ocorrencias/${ocorrencia.id}/resolver`, { medidasTomadas: 'Descartado', desfecho: 'BAIXA' }, admin)).status, 200);
+  assert.deepEqual(await estoque(eq.id), { quantidadeTotal: 9, quantidadeDisponivel: 9, quantidadeQuebrada: 0 });
+});
+
+test('changing the type of an occurrence moves the unit on and off the shelf', async () => {
+  const eq = await novoEquipamento(5);
+  const { body: [ocorrencia] } = await api('POST', '/ocorrencias', { equipamentoId: eq.id, tipo: 'OBSERVACAO', problema: 'p', descricao: 'd', numeros: ['1'] }, admin);
+  for (const [tipo, disponivel, quebrada] of [['QUEBRADO', 4, 1], ['MANUTENCAO', 4, 0], ['OBSERVACAO', 5, 0]] as const) {
+    assert.equal((await api('PATCH', `/ocorrencias/${ocorrencia.id}`, { tipo }, admin)).status, 200, tipo);
+    assert.deepEqual(await estoque(eq.id), { quantidadeTotal: 5, quantidadeDisponivel: disponivel, quantidadeQuebrada: quebrada }, tipo);
+  }
+});
+
+test('loan corrections: who and pickup time; retroactive and reduction limits per role', async () => {
+  const eq = await novoEquipamento(10);
+  const emprestimo = await emprestar(eq.id, 3);
+  const corrigido = await api('PATCH', `/emprestimos/${emprestimo.body.id}/dados`, { solicitanteNome: 'Outro Nome' }, admin);
+  assert.equal(corrigido.status, 200);
+  assert.equal(corrigido.body.solicitanteNome, 'Outro Nome');
+  const auditoria = await prisma.auditLog.findFirstOrThrow({ where: { entity: 'Emprestimo', entityId: String(emprestimo.body.id) }, orderBy: { id: 'desc' } });
+  assert.doesNotMatch(JSON.stringify(auditoria.detalhes), /Outro Nome|Aluno Sintético/, 'the audit never copies names');
+
+  assert.equal((await emprestar(eq.id, 1, { dataRetirada: daqui(-8 * DIA) }, editor)).body.erro, 'backend.emprestimos.data_retirada_muito_antiga');
+  assert.equal((await emprestar(eq.id, 1, { dataRetirada: daqui(-6 * DIA) }, editor)).status, 201);
+  assert.equal((await emprestar(eq.id, 1, { dataRetirada: daqui(-60 * DIA) }, admin)).status, 201);
+
+  await prisma.emprestimo.update({ where: { id: emprestimo.body.id }, data: { createdAt: new Date(Date.now() - 2 * DIA), dataRetirada: new Date(Date.now() - 2 * DIA) } });
+  const reduzir = { itens: [{ equipamentoId: eq.id, quantidade: 1 }] };
+  assert.equal((await api('PATCH', `/emprestimos/${emprestimo.body.id}`, reduzir, editor)).body.erro, 'backend.emprestimos.reducao_fora_do_prazo');
+  assert.equal((await api('PATCH', `/emprestimos/${emprestimo.body.id}`, reduzir, admin)).status, 200);
+});
+
+test('schedule edit checks availability against the other reservations', async () => {
+  const eq = await novoEquipamento(10);
+  const reservar = (inicio: number, quantidade: number) => emprestar(eq.id, quantidade, { dataRetirada: daqui(inicio), dataPrevistaDevolucao: daqui(inicio + H) });
+  const primeira = await reservar(2 * H, 8);
+  const segunda = await reservar(5 * H, 8);
+  assert.equal(segunda.status, 201);
+  const mover = (inicio: number, quantidade: number) => api('PATCH', `/emprestimos/${segunda.body.id}/agendamento`, {
+    dataRetirada: daqui(inicio), dataPrevistaDevolucao: daqui(inicio + H), itens: [{ equipamentoId: eq.id, quantidade }] }, admin);
+  const choque = await mover(2.5 * H, 8);
+  assert.equal(choque.status, 400);
+  assert.equal(choque.body.itens[0].equipamentoId, eq.id, 'refused for lack of units, not for the payload');
+  assert.equal((await mover(2.5 * H, 2)).status, 200, 'two units fit beside the other reservation');
+  const movida = await mover(7 * H, 8);
+  assert.equal(movida.status, 200);
+  assert.equal((await estoque(eq.id)).quantidadeDisponivel, 10, 'a schedule never moves the shelf');
+  assert.equal(primeira.status, 201);
+});
+
+test('teacher limits: units per model, same school day and number of reservations', async (t) => {
+  const eq = await novoEquipamento(200);
+  const capacidades = await api('GET', '/auth/session-capabilities');
+  assert.deepEqual(capacidades.body.limitesProfessor, LIMITES_PROFESSOR);
+  const amanha = fimDoDiaEscolar(Date.now()) - 12 * H + DIA;
+  const reservar = (inicio: number, duracao: number, quantidade = 1) => api('POST', '/emprestimos', {
+    itens: [{ equipamentoId: eq.id, quantidade }], dataRetirada: new Date(inicio).toISOString(), dataPrevistaDevolucao: new Date(inicio + duracao).toISOString() }, professor);
+  assert.equal((await reservar(amanha, H, LIMITES_PROFESSOR.unidadesPorModelo + 1)).body.erro, 'backend.emprestimos.limite_unidades');
+  assert.equal((await reservar(amanha, DIA)).body.erro, 'backend.emprestimos.reserva_mesmo_dia');
+  for (let i = 0; i < LIMITES_PROFESSOR.reservasFuturas; i += 1) assert.equal((await reservar(amanha + i * DIA, H)).status, 201, `reservation ${i + 1}`);
+  assert.equal((await reservar(amanha + 6 * DIA, H)).body.erro, 'backend.emprestimos.limite_reservas');
+  t.diagnostic('teacher limits verified');
+});
+
+test('audit and usage report: content and access', async () => {
+  const eq = await novoEquipamento(6);
+  const emprestimo = await emprestar(eq.id, 2);
+  await api('PATCH', `/emprestimos/${emprestimo.body.id}/devolver`, {}, admin);
+
+  const auditoria = await api('GET', '/auditoria?entidade=Emprestimo&limit=2', undefined, admin);
+  assert.equal(auditoria.status, 200);
+  assert.equal(auditoria.body.itens.length, 2);
+  assert.equal(auditoria.body.itens[0].acao, 'RETURN');
+  assert.equal(auditoria.body.nomes.Equipamento[eq.id], eq.modelo);
+  const seguinte = await api('GET', `/auditoria?entidade=Emprestimo&limit=2&cursor=${auditoria.body.proximoCursor}`, undefined, admin);
+  assert.ok(seguinte.body.itens.every((i: { id: number }) => i.id < auditoria.body.proximoCursor));
+  assert.equal((await api('GET', '/auditoria?limit=1000', undefined, admin)).status, 400);
+  for (const cookie of [editor, professor]) assert.equal((await api('GET', '/auditoria', undefined, cookie)).status, 403);
+  assert.equal((await api('GET', '/auditoria')).status, 401);
+
+  const uso = (de: string, ate: string, cookie?: string) => api('GET', `/relatorios/uso?de=${encodeURIComponent(de)}&ate=${encodeURIComponent(ate)}`, undefined, cookie);
+  const relatorio = await uso(daqui(-H), daqui(MIN), editor);
+  assert.equal(relatorio.status, 200);
+  assert.deepEqual(relatorio.body.porModelo.find((m: { equipamentoId: number }) => m.equipamentoId === eq.id),
+    { equipamentoId: eq.id, modelo: eq.modelo, categoria: `Categoria ${marker}`, emprestimos: 1, unidades: 2, problemas: 0, baixas: 0 });
+  assert.doesNotMatch(JSON.stringify(relatorio.body), /Aluno Sintético/);
+  assert.equal((await uso(daqui(-400 * DIA), daqui(0), admin)).body.erro, 'backend.relatorios.periodo_invalido');
+  assert.equal((await uso(daqui(-H), daqui(0), professor)).status, 403);
+  assert.equal((await uso(daqui(-H), daqui(0))).status, 401);
+});
+
+test('name retention erases only closed loans older than the limit', async () => {
+  const eq = await novoEquipamento(5);
+  const responsavel = await prisma.responsavel.findUniqueOrThrow({ where: { id: responsavelId } });
+  const criar = (solicitanteNome: string, status: 'DEVOLVIDO' | 'ABERTO', dias: number) => prisma.emprestimo.create({ data: {
+    solicitanteNome, responsavelId, status, observacao: 'nota', dataRetirada: new Date(Date.now() - (dias + 1) * DIA),
+    ...(status === 'DEVOLVIDO' ? { dataDevolucao: new Date(Date.now() - dias * DIA) } : {}), itens: { create: { equipamentoId: eq.id, quantidade: 1 } } } });
+  const antigo = await criar('João Sintético', 'DEVOLVIDO', 400);
+  const doResponsavel = await criar(responsavel.nome, 'DEVOLVIDO', 400);
+  const recente = await criar('Maria Sintética', 'DEVOLVIDO', 100);
+  const aberto = await criar('Pedro Sintético', 'ABERTO', 400);
+  assert.equal(await anonimizarEmprestimosAntigos(0), 0);
+  assert.ok(await anonimizarEmprestimosAntigos(12) >= 2);
+  const ler = async (id: number) => { const e = await prisma.emprestimo.findUniqueOrThrow({ where: { id } }); return [e.solicitanteNome, e.observacao, e.anonimizadoEm !== null]; };
+  assert.deepEqual(await ler(antigo.id), ['Aluno', null, true]);
+  assert.deepEqual(await ler(doResponsavel.id), [responsavel.nome, null, true]);
+  assert.deepEqual(await ler(recente.id), ['Maria Sintética', 'nota', false]);
+  assert.deepEqual(await ler(aberto.id), ['Pedro Sintético', 'nota', false]);
+});

@@ -22,8 +22,8 @@ export function preencherEmprestimoDoProfessor(req: Request, _res: Response, nex
 }
 
 /**
- * Loan routes with :id. A loan's responsavelId never changes after creation, so checking it before the service's
- * transaction is safe. A missing loan passes through, and the service answers 404 as before.
+ * Loan routes with :id. A loan's responsavelId only changes when staff corrects it (PATCH /dados), so checking it before
+ * the service's transaction is safe enough: at worst a teacher finishes an action started before the correction. A missing loan passes through, and the service answers 404 as before.
  */
 export async function exigirEmprestimoDoProfessor(req: Request, _res: Response, next: NextFunction): Promise<void> {
   const responsavelId = responsavelDoProfessor(req.user);
@@ -77,10 +77,33 @@ export function ocorrenciasVisiveis<T extends Parameters<typeof publicOccurrence
   return ocorrencias.map((ocorrencia) => (ocorrencia.criadoPorId === user!.sub ? ocorrencia : publicOccurrence(ocorrencia)));
 }
 
+/**
+ * A new or edited occurrence lists the schedules it affects with the requester's name; a teacher gets only their own
+ * names, as everywhere else.
+ */
+export function semNomesDeAgendamentos<T extends { agendamentosAfetados: Array<{ solicitanteNome: string; responsavelId?: number }> }>(
+  user: Request['user'], ocorrencias: T[],
+) {
+  const responsavelId = responsavelDoProfessor(user);
+  return ocorrencias.map((ocorrencia) => ({
+    ...ocorrencia,
+    agendamentosAfetados: ocorrencia.agendamentosAfetados.map(({ responsavelId: dono, solicitanteNome, ...resto }) => (
+      responsavelId === null || dono === responsavelId ? { ...resto, solicitanteNome } : { ...resto, solicitanteNome: null })),
+  }));
+}
+
 /** 409 unidades_nao_devolvidas lists the overdue loans holding the units; a teacher gets them without names. */
 export function semNomesParaProfessor(user: Request['user'], error: unknown): unknown {
   if (responsavelDoProfessor(user) === null || !(error instanceof AppError) || !Array.isArray(error.extra?.emprestimosPendentes)) return error;
   const pendentes = (error.extra.emprestimosPendentes as Array<Record<string, unknown>>)
     .map(({ solicitanteNome: _nome, ...resto }) => resto);
   return new AppError(error.status, error.chaveI18n, { ...error.extra, emprestimosPendentes: pendentes });
+}
+
+/** Notification routes: administrators and teachers only. */
+export function recusarOperador(req: Request, _res: Response, next: NextFunction): void {
+  if (req.user?.nivelAcesso !== 'ADMINISTRADOR' && responsavelDoProfessor(req.user) === null) {
+    throw new AppError(403, 'backend.auth.acesso_restrito_admin');
+  }
+  next();
 }

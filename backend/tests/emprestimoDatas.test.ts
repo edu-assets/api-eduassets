@@ -97,19 +97,19 @@ describe('criarEmprestimo date validation', () => {
   it('rejects invalid schedules before opening any transaction', async () => {
     const daqui = (ms: number) => new Date(Date.now() + ms).toISOString();
     await assert.rejects(
-      criarEmprestimo({ ...base, dataRetirada: daqui(10 * 60_000) }, 1),
+      criarEmprestimo({ ...base, dataRetirada: daqui(10 * 60_000) }, { id: 1, nivelAcesso: 'ADMINISTRADOR', professor: false }),
       rejeitaCom('backend.emprestimos.devolucao_prevista_obrigatoria'),
     );
     await assert.rejects(
-      criarEmprestimo({ ...base, dataRetirada: daqui(16 * 24 * 3600_000), dataPrevistaDevolucao: daqui(16 * 24 * 3600_000 + 3600_000) }, 1),
+      criarEmprestimo({ ...base, dataRetirada: daqui(16 * 24 * 3600_000), dataPrevistaDevolucao: daqui(16 * 24 * 3600_000 + 3600_000) }, { id: 1, nivelAcesso: 'ADMINISTRADOR', professor: false }),
       rejeitaCom('backend.emprestimos.data_retirada_alem_horizonte'),
     );
     await assert.rejects(
-      criarEmprestimo({ ...base, dataRetirada: daqui(3600_000), dataPrevistaDevolucao: daqui(3600_000) }, 1),
+      criarEmprestimo({ ...base, dataRetirada: daqui(3600_000), dataPrevistaDevolucao: daqui(3600_000) }, { id: 1, nivelAcesso: 'ADMINISTRADOR', professor: false }),
       rejeitaCom('backend.emprestimos.devolucao_prevista_invalida'),
     );
     await assert.rejects(
-      criarEmprestimo({ ...base, dataPrevistaDevolucao: daqui(-60_000) }, 1),
+      criarEmprestimo({ ...base, dataPrevistaDevolucao: daqui(-60_000) }, { id: 1, nivelAcesso: 'ADMINISTRADOR', professor: false }),
       rejeitaCom('backend.emprestimos.devolucao_prevista_invalida'),
     );
     assert.equal(transacoes, 0);
@@ -117,13 +117,13 @@ describe('criarEmprestimo date validation', () => {
 
   it('reaches the transaction for a valid schedule', async () => {
     const daqui = (ms: number) => new Date(Date.now() + ms).toISOString();
-    await assert.rejects(criarEmprestimo({ ...base, dataRetirada: daqui(3600_000), dataPrevistaDevolucao: daqui(7200_000) }, 1), /transaction reached/);
+    await assert.rejects(criarEmprestimo({ ...base, dataRetirada: daqui(3600_000), dataPrevistaDevolucao: daqui(7200_000) }, { id: 1, nivelAcesso: 'ADMINISTRADOR', professor: false }), /transaction reached/);
     assert.equal(transacoes, 1);
   });
 
   it('accepts a dataRetirada inside the tolerance, a past one and an omitted one (reaches the transaction)', async () => {
     for (const dataRetirada of [new Date(Date.now() + 60_000).toISOString(), new Date(Date.now() - 86_400_000).toISOString(), undefined]) {
-      await assert.rejects(criarEmprestimo({ ...base, dataRetirada }, 1), /transaction reached/);
+      await assert.rejects(criarEmprestimo({ ...base, dataRetirada }, { id: 1, nivelAcesso: 'ADMINISTRADOR', professor: false }), /transaction reached/);
     }
     assert.equal(transacoes, 3);
   });

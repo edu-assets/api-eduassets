@@ -18,8 +18,9 @@ export function isTrustedOrigin(origin: string | undefined): boolean {
   }
 }
 
-export function requireTrustedOriginForCookieMode(req: Request, res: Response, next: NextFunction): void {
-  if (req.get('x-auth-mode')?.toLowerCase() !== 'cookie' || isTrustedOrigin(req.get('origin'))) {
+/** Routes that create or replace a session without one: login, RFID session and password recovery. */
+export function requireTrustedOrigin(req: Request, res: Response, next: NextFunction): void {
+  if (isTrustedOrigin(req.get('origin'))) {
     next();
     return;
   }

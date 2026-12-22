@@ -311,6 +311,8 @@ function criarTx(respostas: Record<string, (args: Any) => unknown>) {
             const resposta = respostas[op];
             if (resposta) return resposta(args);
             if (metodo === 'updateMany') return { count: 1 };
+            if (metodo === 'count') return 0;
+            if (metodo === 'findMany') return [];
             return {};
           };
         },
@@ -343,7 +345,7 @@ describe('criarEmprestimo with schedules', () => {
     });
     const inicio = daqui(4 * H).toISOString();
     const fim = daqui(5 * H).toISOString();
-    await criarEmprestimo({ ...base, dataRetirada: inicio, dataPrevistaDevolucao: fim }, 3);
+    await criarEmprestimo({ ...base, dataRetirada: inicio, dataPrevistaDevolucao: fim }, { id: 3, nivelAcesso: 'ADMINISTRADOR', professor: false });
     const [create] = t.todas('emprestimo.create');
     assert.equal(create.data.status, 'AGENDADO');
     assert.equal(create.data.dataRetirada.toISOString(), inicio);
@@ -362,7 +364,7 @@ describe('criarEmprestimo with schedules', () => {
       'itemEmprestimo.findMany': () => [itemReservado(5, 30 * MIN, 80 * MIN, 15)],
     });
     await assert.rejects(
-      criarEmprestimo({ ...base, itens: [{ equipamentoId: 1, quantidade: 10 }], dataPrevistaDevolucao: daqui(H).toISOString() }, 3),
+      criarEmprestimo({ ...base, itens: [{ equipamentoId: 1, quantidade: 10 }], dataPrevistaDevolucao: daqui(H).toISOString() }, { id: 3, nivelAcesso: 'ADMINISTRADOR', professor: false }),
       (error: unknown) => {
         assert.ok(error instanceof EstoqueInsuficienteError);
         assert.equal(error.extra?.agendavel, true);
@@ -384,6 +386,7 @@ describe('confirmarRetirada', () => {
   it('moves the units off the shelf and stores the actual pickup time', async () => {
     const t = criarTx({
       'emprestimo.findUnique': () => agendamento(),
+      'equipamento.findMany': () => [equipamentoBase],
       'emprestimo.update': (args) => ({ id: 9, ...args.data, itens: [] }),
     });
     const antes = Date.now();
@@ -405,6 +408,16 @@ describe('confirmarRetirada', () => {
     await assert.rejects(confirmarRetirada(9, 3), (e: unknown) => e instanceof AppError && e.chaveI18n === 'backend.emprestimos.confirmacao_fora_da_janela');
     criarTx({ 'emprestimo.findUnique': () => null });
     await assert.rejects(confirmarRetirada(9, 3), (e: unknown) => e instanceof AppError && e.status === 404);
+  });
+
+  it('an early pickup is refused while another reservation holds the units until the scheduled start', async () => {
+    const t = criarTx({
+      'emprestimo.findUnique': () => agendamento({ dataAgendada: daqui(25 * MIN), dataRetirada: daqui(25 * MIN) }),
+      'equipamento.findMany': () => [equipamentoBase],
+      'itemEmprestimo.findMany': () => [itemReservado(5, 5 * MIN, 20 * MIN, 10)],
+    });
+    await assert.rejects(confirmarRetirada(9, 3), (e: unknown) => e instanceof AppError && e.status === 409 && e.chaveI18n === 'backend.emprestimos.unidades_reservadas_antes');
+    assert.equal(t.todas('emprestimo.update').length, 0);
   });
 
   it('reports the overdue loans still holding the units', async () => {
@@ -648,8 +661,8 @@ describe('partial return', () => {
 
   it('an edit cannot drop an equipment below its returned units, and keeps them returned', async () => {
     criarTx({ 'emprestimo.findUnique': () => aberto(), 'itemEmprestimo.findMany': () => itens(27, 0) });
-    await assert.rejects(atualizarItensEmprestimo(9, [{ equipamentoId: 1, quantidade: 20 }, { equipamentoId: 2, quantidade: 4 }], 3), rejeita(409, 'backend.emprestimos.item_ja_devolvido'));
-    await assert.rejects(atualizarItensEmprestimo(9, [{ equipamentoId: 1, quantidade: 27 }], 3), rejeita(409, 'backend.emprestimos.nada_pendente'));
+    await assert.rejects(atualizarItensEmprestimo(9, [{ equipamentoId: 1, quantidade: 20 }, { equipamentoId: 2, quantidade: 4 }], { id: 3, nivelAcesso: 'ADMINISTRADOR' }), rejeita(409, 'backend.emprestimos.item_ja_devolvido'));
+    await assert.rejects(atualizarItensEmprestimo(9, [{ equipamentoId: 1, quantidade: 27 }], { id: 3, nivelAcesso: 'ADMINISTRADOR' }), rejeita(409, 'backend.emprestimos.nada_pendente'));
     const t = criarTx({
       'emprestimo.findUnique': () => aberto(),
       'itemEmprestimo.findMany': () => itens(27, 0),
@@ -659,7 +672,7 @@ describe('partial return', () => {
       ],
       'ocorrencia.findMany': () => [],
     });
-    await atualizarItensEmprestimo(9, [{ equipamentoId: 1, quantidade: 28 }, { equipamentoId: 2, quantidade: 3 }], 3);
+    await atualizarItensEmprestimo(9, [{ equipamentoId: 1, quantidade: 28 }, { equipamentoId: 2, quantidade: 3 }], { id: 3, nivelAcesso: 'ADMINISTRADOR' });
     const [criados] = t.todas('itemEmprestimo.createMany');
     assert.deepEqual(criados.data.map((d: Any) => [d.equipamentoId, d.quantidade, d.quantidadeDevolvida]), [[1, 28, 27], [2, 3, 0]]);
     assert.deepEqual(incrementos(t), [[1, 1], [2, 4]], 'only the pending units go back before the new ones leave');

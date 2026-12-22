@@ -250,14 +250,18 @@ test('password change revokes other sessions and renews only the current cookie'
   adminToken = restored.sessionCookie ?? '';
 });
 
-test('logout revokes every JWT for the account', async () => {
+test('logout ends one session; {todos} ends all of them', async () => {
   const loggedOutToken = adminToken;
   const otherLogin = await api('/auth/login', json('POST', { login, password }));
   assert.equal(otherLogin.status, 200);
 
   assert.equal((await api('/auth/logout', json('POST'), adminToken)).status, 204);
   assert.equal((await api('/auth/me', {}, loggedOutToken)).status, 401);
+  assert.equal((await api('/auth/me', {}, otherLogin.sessionCookie)).status, 200, 'the other device stays signed in');
+  const thirdLogin = await api('/auth/login', json('POST', { login, password }));
+  assert.equal((await api('/auth/logout', json('POST', { todos: true }), otherLogin.sessionCookie)).status, 204);
   assert.equal((await api('/auth/me', {}, otherLogin.sessionCookie)).status, 401);
+  assert.equal((await api('/auth/me', {}, thirdLogin.sessionCookie)).status, 401);
 
   const nextLogin = await api('/auth/login', json('POST', { login, password }));
   assert.equal(nextLogin.status, 200);
@@ -624,6 +628,11 @@ test('category rename and responsible deactivation: validation, conflicts, audit
   assert.equal(openLoan.status, 201);
   rows.loanIds.push(openLoan.body.id);
 
+  // Nobody is deactivated while still answering for equipment.
+  const pending = await api(`/responsaveis/${pid}`, json('PATCH', { ativo: false }), adminToken);
+  assert.equal(pending.body.erro, 'backend.responsaveis.desativar_em_uso');
+  assert.equal((await api(`/emprestimos/${openLoan.body.id}/devolver`, json('PATCH', {}), adminToken)).status, 200);
+
   const off = await api(`/responsaveis/${pid}`, json('PATCH', { cargo: 'Synthetic new role', ativo: false }), adminToken);
   assert.equal(off.status, 200);
   assert.equal(off.body.ativo, false);
@@ -637,11 +646,10 @@ test('category rename and responsible deactivation: validation, conflicts, audit
   assert.equal(blocked.status, 409);
   assert.equal(blocked.body.erro, 'backend.emprestimos.responsavel_inativo');
 
-  // The default list hides inactive people; admins can opt in; the existing open loan is unaffected and can be returned.
+  // The default list hides inactive people; admins can opt in.
   assert.equal((await api('/responsaveis', {}, adminToken)).body.some((item: Json) => item.id === pid), false);
   const all = await api('/responsaveis?incluirInativos=true', {}, adminToken);
   assert.equal(all.body.find((item: Json) => item.id === pid).ativo, false);
-  assert.equal((await api(`/emprestimos/${openLoan.body.id}/devolver`, json('PATCH', {}), adminToken)).status, 200);
 
   assert.equal((await api(`/responsaveis/${pid}`, json('PATCH', { ativo: true }), adminToken)).body.ativo, true);
   assert.equal((await api('/responsaveis', {}, adminToken)).body.some((item: Json) => item.id === pid), true);

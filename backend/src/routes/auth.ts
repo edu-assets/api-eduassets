@@ -1,10 +1,11 @@
 import { Router } from 'express';
 import { requireAuth } from '../middlewares/auth.js';
-import { requireTrustedOriginForCookieMode } from '../middlewares/csrf.js';
+import { requireTrustedOrigin } from '../middlewares/csrf.js';
 import { validate } from '../middlewares/validate.js';
 import {
   loginSchema,
   alterarSenhaSchema,
+  logoutSchema,
   rfidScanSchema,
   rfidSessionSchema,
   solicitarRecuperacaoSchema,
@@ -13,6 +14,7 @@ import {
 import {
   loginRateLimiter,
   loginIpRateLimiter,
+  loginAccountRateLimiter,
   rfidLoginRateLimiter,
   changePasswordRateLimiter,
   passwordRecoveryIpRateLimiter,
@@ -24,9 +26,9 @@ import * as authController from '../controllers/auth.controller.js';
 export const authRouter = Router();
 
 authRouter.get('/session-capabilities', authController.sessionCapabilities);
-authRouter.post('/login', loginIpRateLimiter, loginRateLimiter, requireTrustedOriginForCookieMode, validate(loginSchema), authController.login);
+authRouter.post('/login', loginIpRateLimiter, loginRateLimiter, loginAccountRateLimiter, requireTrustedOrigin, validate(loginSchema), authController.login);
 authRouter.get('/me', requireAuth, authController.me);
-authRouter.post('/logout', requireAuth, authController.logout);
+authRouter.post('/logout', requireAuth, validate(logoutSchema), authController.logout);
 authRouter.patch(
   '/senha',
   requireAuth,
@@ -38,18 +40,18 @@ authRouter.post(
   '/senha/recuperar',
   passwordRecoveryIpRateLimiter,
   passwordRecoveryAccountRateLimiter,
-  requireTrustedOriginForCookieMode,
+  requireTrustedOrigin,
   validate(solicitarRecuperacaoSchema),
   authController.solicitarRecuperacaoSenha
 );
 authRouter.post(
   '/senha/redefinir',
   passwordResetRateLimiter,
-  requireTrustedOriginForCookieMode,
+  requireTrustedOrigin,
   validate(redefinirSenhaTokenSchema),
   authController.redefinirSenhaComToken
 );
 if (process.env.RFID_BRIDGE_ENABLED === 'true') {
   authRouter.post('/rfid', rfidLoginRateLimiter, validate(rfidScanSchema), authController.loginRfid);
-  authRouter.post('/rfid/session', rfidLoginRateLimiter, requireTrustedOriginForCookieMode, validate(rfidSessionSchema), authController.loginRfidSession);
+  authRouter.post('/rfid/session', rfidLoginRateLimiter, requireTrustedOrigin, validate(rfidSessionSchema), authController.loginRfidSession);
 }

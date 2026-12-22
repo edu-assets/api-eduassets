@@ -7,6 +7,8 @@ import { isPushConfigured } from '../lib/webPush.js';
 import { logger } from '../lib/logger.js';
 import * as passwordRecovery from '../services/passwordRecovery.service.js';
 import { GRADE_HORARIA } from '../config/gradeHoraria.js';
+import { LIMITES_PROFESSOR } from '../config/limitesProfessor.js';
+import { idiomaDaRequisicao } from '../lib/idioma.js';
 
 export function sessionCapabilities(_req: Request, res: Response): void {
   res.setHeader('Cache-Control', 'no-store');
@@ -14,6 +16,7 @@ export function sessionCapabilities(_req: Request, res: Response): void {
     cookieSession: true, passwordRecovery: isMailConfigured(), pushNotifications: isPushConfigured(),
     // School timetable for lesson-based return deadlines (config/gradeHoraria.ts).
     gradeHoraria: GRADE_HORARIA,
+    limitesProfessor: LIMITES_PROFESSOR,
   });
 }
 
@@ -33,7 +36,7 @@ export async function solicitarRecuperacaoSenha(req: Request, res: Response): Pr
 
 export async function redefinirSenhaComToken(req: Request, res: Response): Promise<void> {
   const { token, senha } = req.body;
-  await passwordRecovery.redefinirSenhaComToken(token, senha);
+  await passwordRecovery.redefinirSenhaComToken(token, senha, idiomaDaRequisicao(req));
   clearSessionCookie(req, res);
   res.status(204).send();
 }
@@ -52,13 +55,15 @@ export async function me(req: Request, res: Response): Promise<void> {
 
 export async function alterarSenha(req: Request, res: Response): Promise<void> {
   const { senhaAtual, novaSenha } = req.body;
-  const token = await authService.alterarSenha(req.user!.sub, senhaAtual, novaSenha);
+  const token = await authService.alterarSenha(req.user!.sub, senhaAtual, novaSenha, idiomaDaRequisicao(req));
   setSessionCookie(req, res, token);
   res.status(204).send();
 }
 
 export async function logout(req: Request, res: Response): Promise<void> {
-  await authService.logout(req.user!.sub);
+  const { sub, jti, exp } = req.user!;
+  if (req.body?.todos) await authService.logoutTodos(sub);
+  else await authService.logout(sub, { jti, exp: exp! });
   clearSessionCookie(req, res);
   res.status(204).send();
 }

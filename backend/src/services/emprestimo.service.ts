@@ -1,7 +1,7 @@
 import type { Prisma, StatusEmprestimo } from '@prisma/client';
 import { prisma, runTransaction } from '../lib/prisma.js';
 import { AppError } from '../errors/AppError.js';
-import { writeAuditLog } from '../lib/auditLog.js';
+import { itensAuditoria, writeAuditLog } from '../lib/auditLog.js';
 import { autoriaEmprestimoInclude } from '../lib/authorship.js';
 import {
   agruparQuantidades,
@@ -13,12 +13,15 @@ import {
 import {
   DURACAO_SUGESTAO_PADRAO_MS,
   HORIZONTE_AGENDAMENTO_MS,
+  avaliarPedido,
   bloquearEquipamentos,
   carregarDisponibilidade,
   exigirDisponibilidade,
   type Janela,
 } from './disponibilidade.service.js';
 import { fimDoDiaEscolar } from '../config/gradeHoraria.js';
+import { LIMITES_PROFESSOR } from '../config/limitesProfessor.js';
+import { abrirOcorrencias, type UnidadeComProblema } from './ocorrencia.service.js';
 
 export interface ItemEmprestimoInput {
   equipamentoId: number;
@@ -44,6 +47,50 @@ export const TOLERANCIA_DATA_FUTURA_MS = 5 * 60 * 1000;
 export const DURACAO_MAXIMA_AGENDAMENTO_MS = 15 * 24 * 60 * 60 * 1000;
 /** A schedule's pickup may be confirmed from this long before dataAgendada (until dataPrevistaDevolucao). */
 export const ANTECEDENCIA_CONFIRMACAO_MS = 30 * 60 * 1000;
+/** How far back a checkout may be registered (ADMINISTRADOR has no limit). */
+export const RETROATIVO_EDITOR_MS = 7 * 24 * 60 * 60 * 1000;
+export const RETROATIVO_PROFESSOR_MS = 24 * 60 * 60 * 1000;
+
+/** Who is acting. `professor` = a teacher account (lib/professor.ts), which has tighter limits. */
+export interface AtorEmprestimo {
+  id: number;
+  nivelAcesso: string;
+  professor: boolean;
+}
+
+/** Fail closed: only ADMINISTRADOR is unlimited, so any other or future role gets a limit. */
+function limiteRetroativo(ator: AtorEmprestimo): number {
+  if (ator.professor) return RETROATIVO_PROFESSOR_MS;
+  return ator.nivelAcesso === 'ADMINISTRADOR' ? Number.POSITIVE_INFINITY : RETROATIVO_EDITOR_MS;
+}
+
+/** A teacher's reservation stays inside one school day and one class worth of each model. */
+export function validarReservaDoProfessor(janela: Janela, quantidades: ReadonlyMap<number, number>): void {
+  if (janela.fim > fimDoDiaEscolar(janela.inicio)) throw new AppError(400, 'backend.emprestimos.reserva_mesmo_dia');
+  for (const quantidade of quantidades.values()) {
+    if (quantidade > LIMITES_PROFESSOR.unidadesPorModelo) {
+      throw new AppError(400, 'backend.emprestimos.limite_unidades', { limite: LIMITES_PROFESSOR.unidadesPorModelo });
+    }
+  }
+}
+
+/** Locks the responsible person's row, so two simultaneous requests cannot both take the last slot. */
+async function exigirVagaDeReserva(tx: Prisma.TransactionClient, responsavelId: number, agora: number): Promise<void> {
+  await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM "Responsavel" WHERE id = ${responsavelId} FOR UPDATE`;
+  const futuras = await tx.emprestimo.count({
+    where: { responsavelId, status: 'AGENDADO', dataPrevistaDevolucao: { gt: new Date(agora) } },
+  });
+  if (futuras >= LIMITES_PROFESSOR.reservasFuturas) {
+    throw new AppError(409, 'backend.emprestimos.limite_reservas', { limite: LIMITES_PROFESSOR.reservasFuturas });
+  }
+}
+
+/** ADMINISTRADOR may correct a loan at any time; everyone else within JANELA_EXCLUSAO_EMPRESTIMO_MS of registering it. */
+function dentroDaJanelaDeCorrecao(emprestimo: { createdAt: Date; dataRetirada: Date }, ator: { nivelAcesso: string }): boolean {
+  if (ator.nivelAcesso === 'ADMINISTRADOR') return true;
+  const registradoEm = Math.max(emprestimo.createdAt.getTime(), emprestimo.dataRetirada.getTime());
+  return Date.now() - registradoEm <= JANELA_EXCLUSAO_EMPRESTIMO_MS;
+}
 
 function validarNaoFutura(data: Date, agora: number, chaveErro: string): void {
   if (data.getTime() > agora + TOLERANCIA_DATA_FUTURA_MS) throw new AppError(400, chaveErro);
@@ -278,11 +325,17 @@ async function exigirEquipamentosAtivos(tx: Prisma.TransactionClient, equipament
   if (inativos > 0) throw new AppError(409, 'backend.emprestimos.equipamento_inativo');
 }
 
-/** `prazoNoDiaEscolar` (teacher accounts): an immediate loan must be due by the end of the school day. */
-export async function criarEmprestimo(dados: EmprestimoCreateInput, actorId: number, opcoes: { prazoNoDiaEscolar?: boolean } = {}) {
+/** A teacher's immediate loan must be due by the end of the school day; see also validarReservaDoProfessor. */
+export async function criarEmprestimo(dados: EmprestimoCreateInput, ator: AtorEmprestimo) {
+  const actorId = ator.id;
   const { solicitanteNome, responsavelId, dataRetirada, dataPrevistaDevolucao, observacao, itens } = dados;
   const agora = Date.now();
-  const plano = planejarRetirada(dataRetirada, dataPrevistaDevolucao, agora, opcoes.prazoNoDiaEscolar ? fimDoDiaEscolar(agora) : undefined);
+  const plano = planejarRetirada(dataRetirada, dataPrevistaDevolucao, agora, ator.professor ? fimDoDiaEscolar(agora) : undefined);
+  if (agora - plano.dataRetirada.getTime() > limiteRetroativo(ator)) {
+    throw new AppError(400, 'backend.emprestimos.data_retirada_muito_antiga');
+  }
+  const reservaDeProfessor = ator.professor && plano.agendado;
+  if (reservaDeProfessor) validarReservaDoProfessor(plano.janela, agruparQuantidades(itens));
 
   return runTransaction(async (tx) => {
     // New loans may not name an inactive responsible person; a missing one is still caught by the foreign key.
@@ -290,6 +343,7 @@ export async function criarEmprestimo(dados: EmprestimoCreateInput, actorId: num
     if (responsavel && responsavel.ativo === false) {
       throw new AppError(409, 'backend.emprestimos.responsavel_inativo');
     }
+    if (reservaDeProfessor) await exigirVagaDeReserva(tx, responsavelId, agora);
     const quantidadesSolicitadas = agruparQuantidades(itens);
     await bloquearEquipamentos(tx, quantidadesSolicitadas.keys());
     await exigirEquipamentosAtivos(tx, quantidadesSolicitadas.keys());
@@ -324,13 +378,20 @@ export async function criarEmprestimo(dados: EmprestimoCreateInput, actorId: num
     const campos = ['solicitanteNome', 'responsavelId', 'dataRetirada', 'observacao', 'itens'];
     if (plano.agendado) campos.push('status', 'dataAgendada');
     if (plano.dataPrevistaDevolucao) campos.push('dataPrevistaDevolucao');
-    await writeAuditLog(tx, actorId, 'CREATE', 'Emprestimo', emprestimo.id, campos);
+    await writeAuditLog(tx, actorId, 'CREATE', 'Emprestimo', emprestimo.id, campos, {
+      depois: { status: emprestimo.status, responsavelId, dataRetirada: plano.dataRetirada, dataPrevistaDevolucao: plano.dataPrevistaDevolucao, itens: itensAuditoria(itens) },
+    });
 
     return emprestimo;
   });
 }
 
-export async function atualizarItensEmprestimo(id: number, itens: ItemEmprestimoInput[], actorId: number) {
+/**
+ * PATCH /emprestimos/:id: replaces the items of an open loan. After the correction window an EDITOR may only add or
+ * keep: taking units off the record without a return would hide equipment that did not come back.
+ */
+export async function atualizarItensEmprestimo(id: number, itens: ItemEmprestimoInput[], ator: Pick<AtorEmprestimo, 'id' | 'nivelAcesso'>) {
+  const actorId = ator.id;
   return runTransaction(async (tx) => {
     await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM "Emprestimo" WHERE id = ${id} FOR UPDATE`;
     const emprestimoAtual = await tx.emprestimo.findUnique({ where: { id } });
@@ -354,6 +415,11 @@ export async function atualizarItensEmprestimo(id: number, itens: ItemEmprestimo
       if (devolvido > 0 && (pedidos.get(equipamentoId) ?? 0) < devolvido) {
         throw new AppError(409, 'backend.emprestimos.item_ja_devolvido');
       }
+    }
+    const antes = agruparQuantidades(itensAntigos);
+    if ([...antes].some(([equipamentoId, quantidade]) => (pedidos.get(equipamentoId) ?? 0) < quantidade)
+      && !dentroDaJanelaDeCorrecao(emprestimoAtual, ator)) {
+      throw new AppError(403, 'backend.emprestimos.reducao_fora_do_prazo');
     }
     const quantidadesDevolvidas = agruparQuantidades(
       itensAntigos.map((item: { equipamentoId: number; quantidade: number; quantidadeDevolvida?: number | null }) => ({
@@ -415,7 +481,8 @@ export async function atualizarItensEmprestimo(id: number, itens: ItemEmprestimo
       data: { atualizadoPorId: actorId, atualizadoEm: new Date() },
       include: { ...autoriaEmprestimoInclude, responsavel: true, itens: { include: { equipamento: true } } },
     });
-    await writeAuditLog(tx, actorId, 'UPDATE', 'Emprestimo', id, ['itens']);
+    await writeAuditLog(tx, actorId, 'UPDATE', 'Emprestimo', id, ['itens'],
+      { antes: { itens: itensAuditoria(itensAntigos) }, depois: { itens: itensAuditoria(itens) } });
     return atualizado;
   });
 }
@@ -464,7 +531,115 @@ export async function alterarPrazoEmprestimo(
       data: { dataPrevistaDevolucao: new Date(prevista), atualizadoPorId: actorId, atualizadoEm: new Date(agora) },
       include: { ...autoriaEmprestimoInclude, responsavel: true, itens: { include: { equipamento: true } } },
     });
-    await writeAuditLog(tx, actorId, 'UPDATE', 'Emprestimo', id, ['dataPrevistaDevolucao']);
+    await writeAuditLog(tx, actorId, 'UPDATE', 'Emprestimo', id, ['dataPrevistaDevolucao'],
+      { antes: { dataPrevistaDevolucao: emprestimo.dataPrevistaDevolucao }, depois: { dataPrevistaDevolucao: atualizado.dataPrevistaDevolucao } });
+    return atualizado;
+  });
+}
+
+export interface DadosEmprestimoInput {
+  solicitanteNome?: string;
+  responsavelId?: number;
+  observacao?: string;
+}
+
+const emprestimoEditadoInclude = { ...autoriaEmprestimoInclude, responsavel: true, itens: { include: { equipamento: true } } } as const;
+
+/**
+ * PATCH /emprestimos/:id/dados: corrects the requester, the responsible person or the note without deleting the loan.
+ * Stock and dates are untouched. Same window as deletion (24 h for an EDITOR); a teacher edits only the note.
+ */
+export async function corrigirDadosEmprestimo(id: number, dados: DadosEmprestimoInput, ator: AtorEmprestimo) {
+  if (ator.professor && (dados.solicitanteNome !== undefined || dados.responsavelId !== undefined)) {
+    throw new AppError(403, 'backend.emprestimos.somente_observacao');
+  }
+  return runTransaction(async (tx) => {
+    await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM "Emprestimo" WHERE id = ${id} FOR UPDATE`;
+    const atual = await tx.emprestimo.findUnique({ where: { id } });
+    if (!atual) throw new AppError(404, 'backend.emprestimos.nao_encontrado');
+    // An erased name stays erased.
+    if (atual.anonimizadoEm) throw new AppError(409, 'backend.emprestimos.nao_editavel');
+    if (!dentroDaJanelaDeCorrecao(atual, ator)) throw new AppError(403, 'backend.emprestimos.edicao_fora_do_prazo');
+    const mudouResponsavel = dados.responsavelId !== undefined && dados.responsavelId !== atual.responsavelId;
+    if (mudouResponsavel) {
+      const responsavel = await tx.responsavel.findUnique({ where: { id: dados.responsavelId }, select: { ativo: true } });
+      if (!responsavel) throw new AppError(404, 'backend.responsaveis.nao_encontrado');
+      if (!responsavel.ativo) throw new AppError(409, 'backend.emprestimos.responsavel_inativo');
+    }
+    const atualizado = await tx.emprestimo.update({
+      where: { id },
+      data: {
+        solicitanteNome: dados.solicitanteNome, responsavelId: dados.responsavelId,
+        ...(dados.observacao !== undefined ? { observacao: dados.observacao || null } : {}),
+        atualizadoPorId: ator.id, atualizadoEm: new Date(),
+      },
+      include: emprestimoEditadoInclude,
+    });
+    await writeAuditLog(tx, ator.id, 'UPDATE', 'Emprestimo', id, Object.keys(dados),
+      mudouResponsavel ? { antes: { responsavelId: atual.responsavelId }, depois: { responsavelId: dados.responsavelId } } : undefined);
+    return atualizado;
+  });
+}
+
+export interface AgendamentoInput {
+  dataRetirada: string;
+  dataPrevistaDevolucao: string;
+  itens: ItemEmprestimoInput[];
+}
+
+/**
+ * PATCH /emprestimos/:id/agendamento: changes the window and items of a schedule before its pickup, keeping its place.
+ * The new request must fit without counting the schedule itself. Keeping the original start is allowed after it has
+ * passed (a late pickup with fewer units); a new start follows the rules of a new schedule.
+ */
+export async function alterarAgendamento(id: number, dados: AgendamentoInput, ator: AtorEmprestimo) {
+  return runTransaction(async (tx) => {
+    await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM "Emprestimo" WHERE id = ${id} FOR UPDATE`;
+    const atual = await tx.emprestimo.findUnique({ where: { id }, include: { itens: true } });
+    if (!atual) throw new AppError(404, 'backend.emprestimos.nao_encontrado');
+    if (atual.status !== 'AGENDADO') throw new AppError(409, 'backend.emprestimos.nao_agendado');
+    const agora = Date.now();
+    const fimAtual = atual.dataPrevistaDevolucao?.getTime();
+    if (fimAtual !== undefined && fimAtual <= agora) throw new AppError(409, 'backend.emprestimos.agendamento_expirado');
+
+    const inicioAtual = (atual.dataAgendada ?? atual.dataRetirada).getTime();
+    const inicio = new Date(dados.dataRetirada).getTime();
+    const fim = new Date(dados.dataPrevistaDevolucao).getTime();
+    if (inicio === inicioAtual) {
+      if (fim <= inicio || fim <= agora || fim - inicio > DURACAO_MAXIMA_AGENDAMENTO_MS) {
+        throw new AppError(400, 'backend.emprestimos.devolucao_prevista_invalida');
+      }
+    } else if (!planejarRetirada(dados.dataRetirada, dados.dataPrevistaDevolucao, agora).agendado) {
+      throw new AppError(400, 'backend.emprestimos.inicio_no_passado');
+    }
+    const janela = { inicio, fim };
+    const quantidades = agruparQuantidades(dados.itens);
+    if (ator.professor) validarReservaDoProfessor(janela, quantidades);
+
+    await bloquearEquipamentos(tx, quantidades.keys());
+    const jaReservados = new Set(atual.itens.map((item) => item.equipamentoId));
+    await exigirEquipamentosAtivos(tx, [...quantidades.keys()].filter((equipamentoId) => !jaReservados.has(equipamentoId)));
+    const disponibilidade = await carregarDisponibilidade(tx, quantidades.keys(), agora, { excluirEmprestimoId: id });
+    exigirDisponibilidade(disponibilidade, quantidades, { inicio: Math.max(inicio, agora), fim }, {
+      sugestao: { agora, duracaoMs: fim - inicio },
+    });
+
+    await tx.itemEmprestimo.deleteMany({ where: { emprestimoId: id } });
+    await tx.itemEmprestimo.createMany({
+      data: dados.itens.map(({ equipamentoId, quantidade }) => ({ emprestimoId: id, equipamentoId, quantidade })),
+    });
+    const atualizado = await tx.emprestimo.update({
+      where: { id },
+      data: {
+        dataRetirada: new Date(inicio), dataAgendada: new Date(inicio), dataPrevistaDevolucao: new Date(fim),
+        atualizadoPorId: ator.id, atualizadoEm: new Date(agora),
+      },
+      include: emprestimoEditadoInclude,
+    });
+    await writeAuditLog(tx, ator.id, 'UPDATE', 'Emprestimo', id, ['dataAgendada', 'dataPrevistaDevolucao', 'itens'], {
+      antes: { dataAgendada: new Date(inicioAtual), dataPrevistaDevolucao: atual.dataPrevistaDevolucao, itens: itensAuditoria(atual.itens) },
+      depois: { dataAgendada: new Date(inicio), dataPrevistaDevolucao: new Date(fim), itens: itensAuditoria(dados.itens) },
+    });
     return atualizado;
   });
 }
@@ -517,16 +692,46 @@ function quantidadesPorEquipamento(itens: ItemDevolucao[], porItem: ReadonlyMap<
   return [...mapa].sort(([a], [b]) => a - b).map(([equipamentoId, quantidade]) => ({ equipamentoId, quantidade }));
 }
 
+export interface ProblemaNaDevolucao extends UnidadeComProblema {
+  equipamentoId: number;
+}
+
+/**
+ * Opens the occurrences of units that came back with a problem, after the return put them on the shelf. An equipment
+ * cannot have more problems than units returned in this call.
+ */
+async function registrarProblemas(
+  tx: Prisma.TransactionClient,
+  emprestimoId: number,
+  problemas: ProblemaNaDevolucao[],
+  devolvidos: ItemEmprestimoInput[],
+  actorId: number,
+) {
+  const porEquipamento = new Map<number, UnidadeComProblema[]>();
+  for (const { equipamentoId, ...unidade } of problemas) {
+    porEquipamento.set(equipamentoId, [...(porEquipamento.get(equipamentoId) ?? []), unidade]);
+  }
+  const ocorrencias = [];
+  for (const [equipamentoId, unidades] of [...porEquipamento].sort(([a], [b]) => a - b)) {
+    const devolvido = devolvidos.find((item) => item.equipamentoId === equipamentoId)?.quantidade ?? 0;
+    if (unidades.length > devolvido) throw new AppError(400, 'backend.emprestimos.problema_excede_devolvido');
+    ocorrencias.push(...await abrirOcorrencias(tx, equipamentoId, unidades, actorId, emprestimoId));
+  }
+  return ocorrencias;
+}
+
 /**
  * PATCH /emprestimos/:id/devolver. Without `itensDevolvidos` every pending unit comes back and the loan closes
  * (DEVOLVIDO). With them only those units come back (partial return): the loan stays ABERTO until nothing is pending,
- * and the return that brings the last unit back closes it. `devolvidosAgora` lists what came back in this call.
+ * and the return that brings the last unit back closes it. `devolvidosAgora` lists what came back in this call, and
+ * `ocorrencias` what `problemas` opened.
  */
 export async function devolverEmprestimo(
   id: number,
   dataDevolucao: string | undefined,
   actorId: number,
   itensDevolvidos?: ItemEmprestimoInput[],
+  problemas: ProblemaNaDevolucao[] = [],
 ) {
   // Future-date check needs no database; the comparison with the stored dataRetirada happens inside the transaction.
   validarDataDevolucao(dataDevolucao);
@@ -558,12 +763,14 @@ export async function devolverEmprestimo(
         await tx.itemEmprestimo.update({ where: { id: item.id }, data: { quantidadeDevolvida: { increment: parte } } });
         await tx.equipamento.update({ where: { id: item.equipamentoId }, data: { quantidadeDisponivel: { increment: parte } } });
       }
-      await writeAuditLog(tx, actorId, 'RETURN', 'Emprestimo', id, ['itens']);
+      const devolvidosAgora = quantidadesPorEquipamento(itensAtuais, parcial!);
+      await writeAuditLog(tx, actorId, 'RETURN', 'Emprestimo', id, ['itens'], { depois: { status: 'ABERTO', itens: devolvidosAgora } });
+      const ocorrencias = await registrarProblemas(tx, id, problemas, devolvidosAgora, actorId);
       const emprestimo = await tx.emprestimo.findUniqueOrThrow({
         where: { id },
         include: { itens: true, ...autoriaEmprestimoInclude },
       });
-      return { ...emprestimo, devolvidosAgora: quantidadesPorEquipamento(itensAtuais, parcial!) };
+      return { ...emprestimo, devolvidosAgora, ocorrencias };
     }
 
     const resultado = await tx.emprestimo.updateMany({
@@ -593,12 +800,16 @@ export async function devolverEmprestimo(
       });
     }
 
-    await writeAuditLog(tx, actorId, 'RETURN', 'Emprestimo', id, ['status', 'dataDevolucao']);
+    const devolvidosAgora = quantidadesPorEquipamento(emprestimo.itens as ItemDevolucao[], agora);
+    await writeAuditLog(tx, actorId, 'RETURN', 'Emprestimo', id, ['status', 'dataDevolucao'],
+      { depois: { status: 'DEVOLVIDO', dataDevolucao: emprestimo.dataDevolucao, itens: devolvidosAgora } });
+    const ocorrencias = await registrarProblemas(tx, id, problemas, devolvidosAgora, actorId);
 
     return {
       ...emprestimo,
       itens: emprestimo.itens.map((item) => ({ ...item, quantidadeDevolvida: item.quantidade })),
-      devolvidosAgora: quantidadesPorEquipamento(emprestimo.itens as ItemDevolucao[], agora),
+      devolvidosAgora,
+      ocorrencias,
     };
   });
 }
@@ -646,6 +857,16 @@ export async function reabrirEmprestimo(
     const quantidades = agruparQuantidades(quantidadesPorEquipamento(itens, porItem));
     const agora = Date.now();
     await bloquearEquipamentos(tx, quantidades.keys());
+    // A unit that came back with a problem is under repair: it cannot be out on the loan again.
+    const comProblema = await tx.ocorrencia.findMany({
+      where: { emprestimoId: id, status: 'ABERTO', tipo: { in: ['MANUTENCAO', 'QUEBRADO'] } }, select: { equipamentoId: true },
+    });
+    for (const [equipamentoId, quantidade] of quantidades) {
+      const devolvidas = itens.reduce((soma, item) => soma + (item.equipamentoId === equipamentoId ? devolvido(item) : 0), 0);
+      if (quantidade > devolvidas - comProblema.filter((ocorrencia) => ocorrencia.equipamentoId === equipamentoId).length) {
+        throw new AppError(409, 'backend.emprestimos.reabrir_com_ocorrencia');
+      }
+    }
     const prevista = emprestimo.dataPrevistaDevolucao?.getTime();
     const disponibilidade = await carregarDisponibilidade(tx, quantidades.keys(), agora, { excluirEmprestimoId: id });
     exigirDisponibilidade(disponibilidade, quantidades, {
@@ -666,7 +887,8 @@ export async function reabrirEmprestimo(
       data: { status: 'ABERTO', dataDevolucao: null, devolvidoPorId: null, atualizadoPorId: actor.id, atualizadoEm: new Date() },
       include: { ...autoriaEmprestimoInclude, responsavel: true, itens: { include: { equipamento: true } } },
     });
-    await writeAuditLog(tx, actor.id, 'REOPEN', 'Emprestimo', id, ['status', 'dataDevolucao', 'itens']);
+    await writeAuditLog(tx, actor.id, 'REOPEN', 'Emprestimo', id, ['status', 'dataDevolucao', 'itens'],
+      { antes: { status: emprestimo.status }, depois: { status: 'ABERTO', itens: quantidadesPorEquipamento(itens, porItem) } });
     return reaberto;
   });
 }
@@ -687,7 +909,8 @@ async function emprestimosPendentes(tx: Prisma.TransactionClient, equipamentoIds
 /**
  * PATCH /emprestimos/:id/confirmar-retirada: the schedule's units leave the shelf now. dataRetirada becomes the
  * actual pickup time; dataAgendada and dataPrevistaDevolucao are kept. Fails with 409 unidades_nao_devolvidas when
- * the shelf does not hold the units yet (late returns), listing the overdue loans that still hold them.
+ * the shelf does not hold the units yet (late returns), listing the overdue loans that still hold them, and with
+ * 409 unidades_reservadas_antes when an early pickup would take units another schedule holds until this one starts.
  */
 export async function confirmarRetirada(id: number, actorId: number) {
   return runTransaction(async (tx) => {
@@ -713,12 +936,20 @@ export async function confirmarRetirada(id: number, actorId: number) {
       });
     }
 
+    const inicio = (agendamento.dataAgendada ?? agendamento.dataRetirada).getTime();
+    if (agora.getTime() < inicio) {
+      const disponibilidade = await carregarDisponibilidade(tx, quantidades.keys(), agora.getTime(), { excluirEmprestimoId: id });
+      const { insuficientes } = avaliarPedido(disponibilidade, quantidades, { inicio: agora.getTime(), fim: inicio });
+      if (insuficientes.length > 0) throw new AppError(409, 'backend.emprestimos.unidades_reservadas_antes', { itens: insuficientes });
+    }
+
     const confirmado = await tx.emprestimo.update({
       where: { id },
       data: { status: 'ABERTO', dataRetirada: agora, atualizadoPorId: actorId, atualizadoEm: agora },
       include: emprestimoCriadoInclude,
     });
-    await writeAuditLog(tx, actorId, 'CONFIRM', 'Emprestimo', id, ['status', 'dataRetirada']);
+    await writeAuditLog(tx, actorId, 'CONFIRM', 'Emprestimo', id, ['status', 'dataRetirada'],
+      { antes: { status: 'AGENDADO' }, depois: { status: 'ABERTO', dataRetirada: agora } });
     return confirmado;
   });
 }
@@ -758,7 +989,8 @@ export async function resolverAgendamentoExpirado(id: number, dados: ResolverExp
         data: { status: 'NAO_RETIRADO', notaResolucao: dados.nota, atualizadoPorId: actorId, atualizadoEm: agora },
         include: emprestimoCriadoInclude,
       });
-      await writeAuditLog(tx, actorId, 'UPDATE', 'Emprestimo', id, ['status', 'notaResolucao']);
+      await writeAuditLog(tx, actorId, 'UPDATE', 'Emprestimo', id, ['status', 'notaResolucao'],
+        { antes: { status: 'AGENDADO' }, depois: { status: 'NAO_RETIRADO' } });
       return encerrado;
     }
 
@@ -785,7 +1017,8 @@ export async function resolverAgendamentoExpirado(id: number, dados: ResolverExp
       data: { status: 'ABERTO', dataRetirada: retirada, notaResolucao: dados.nota, atualizadoPorId: actorId, atualizadoEm: agora },
       include: emprestimoCriadoInclude,
     });
-    await writeAuditLog(tx, actorId, 'CONFIRM', 'Emprestimo', id, ['status', 'dataRetirada', 'notaResolucao']);
+    await writeAuditLog(tx, actorId, 'CONFIRM', 'Emprestimo', id, ['status', 'dataRetirada', 'notaResolucao'],
+      { antes: { status: 'AGENDADO' }, depois: { status: 'ABERTO', dataRetirada: retirada } });
     return aberto;
   });
 }
@@ -815,13 +1048,7 @@ export async function excluirEmprestimo(id: number, actor: { id: number; nivelAc
     }
 
     if (emprestimo.status === 'ABERTO') {
-      // Fail closed: only ADMINISTRADOR is exempt, so any other or future role gets the 24h window.
-      if (actor.nivelAcesso !== 'ADMINISTRADOR') {
-        const registradoEm = Math.max(emprestimo.createdAt.getTime(), emprestimo.dataRetirada.getTime());
-        if (Date.now() - registradoEm > JANELA_EXCLUSAO_EMPRESTIMO_MS) {
-          throw new AppError(403, 'backend.emprestimos.exclusao_fora_do_prazo');
-        }
-      }
+      if (!dentroDaJanelaDeCorrecao(emprestimo, actor)) throw new AppError(403, 'backend.emprestimos.exclusao_fora_do_prazo');
       await bloquearEquipamentos(tx, agruparQuantidades(emprestimo.itens).keys());
       // Units of a partial return are already on the shelf: only the pending ones go back.
       for (const item of [...emprestimo.itens].sort((a, b) => a.equipamentoId - b.equipamentoId)) {
@@ -836,6 +1063,11 @@ export async function excluirEmprestimo(id: number, actor: { id: number; nivelAc
 
     await tx.itemEmprestimo.deleteMany({ where: { emprestimoId: id } });
     await tx.emprestimo.delete({ where: { id } });
-    await writeAuditLog(tx, actor.id, 'DELETE', 'Emprestimo', id, CAMPOS_AUDITORIA_EXCLUSAO);
+    await writeAuditLog(tx, actor.id, 'DELETE', 'Emprestimo', id, CAMPOS_AUDITORIA_EXCLUSAO, {
+      antes: {
+        status: emprestimo.status, responsavelId: emprestimo.responsavelId, dataRetirada: emprestimo.dataRetirada,
+        dataPrevistaDevolucao: emprestimo.dataPrevistaDevolucao, itens: itensAuditoria(emprestimo.itens),
+      },
+    });
   });
 }

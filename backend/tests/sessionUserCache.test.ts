@@ -7,6 +7,7 @@ import express from 'express';
 import { criarCacheUsuarioSessao, TTL_CACHE_USUARIO_MS, type UsuarioSessao } from '../src/lib/sessionUserCache.js';
 
 process.env.NODE_ENV = 'test';
+process.env.CORS_ORIGIN = 'https://app.example.invalid';
 process.env.JWT_SECRET = 'synthetic-session-cache-test-secret-0123456789';
 
 const realNow = Date.now;
@@ -161,7 +162,7 @@ describe('requireAuth with the session user cache', () => {
 
   const token = () => m.signToken({ sub: 1, nivelAcesso: 'EDITOR' });
   const pedir = (metodo: 'GET' | 'POST', caminho: string, t: string) =>
-    fetch(`${baseUrl}${caminho}`, { method: metodo, headers: { authorization: `Bearer ${t}` } });
+    fetch(`${baseUrl}${caminho}`, { method: metodo, headers: { cookie: `eduassets_session=${t}`, origin: process.env.CORS_ORIGIN! } });
 
   it('repeated authenticated reads query the user only once', async () => {
     const t = token();

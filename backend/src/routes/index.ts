@@ -8,6 +8,10 @@ import { emprestimosRouter } from './emprestimos.js';
 import { ocorrenciasRouter } from './ocorrencias.js';
 import { notificacoesRouter } from './notificacoes.js';
 
+import { requireAdmin, requireAuth } from '../middlewares/auth.js';
+import { bloquearProfessor } from '../lib/professor.js';
+import * as consultasController from '../controllers/consultas.controller.js';
+
 export const routes = Router();
 
 routes.use('/auth', authRouter);
@@ -18,3 +22,5 @@ routes.use('/usuarios', usuariosRouter);
 routes.use('/emprestimos', emprestimosRouter);
 routes.use('/ocorrencias', ocorrenciasRouter);
 routes.use('/notificacoes', notificacoesRouter);
+routes.get('/auditoria', requireAdmin, consultasController.auditoria);
+routes.get('/relatorios/uso', requireAuth, bloquearProfessor, consultasController.usoDosEquipamentos);

@@ -1,5 +1,6 @@
 import { Router } from 'express';
-import { requireAdmin } from '../middlewares/auth.js';
+import { requireAuth } from '../middlewares/auth.js';
+import { recusarOperador } from '../lib/professor.js';
 import { validateBody } from '../middlewares/validate.js';
 import { pushNotificationsRateLimiter } from '../middlewares/rateLimit.js';
 import { pushInscricaoSchema, pushRemocaoSchema } from '../schemas/notificacao.schema.js';
@@ -7,24 +8,27 @@ import * as notificacoesController from '../controllers/notificacoes.controller.
 
 export const notificacoesRouter = Router();
 
-notificacoesRouter.get('/push/config', requireAdmin, notificacoesController.config);
+// Administrators and teachers (reminders of their own loans); operators have nothing to be notified about.
+const requirePush = [requireAuth, recusarOperador];
+
+notificacoesRouter.get('/push/config', requirePush, notificacoesController.config);
 notificacoesRouter.put(
   '/push/inscricao',
-  requireAdmin,
+  requirePush,
   pushNotificationsRateLimiter,
   validateBody(pushInscricaoSchema),
   notificacoesController.salvarInscricao
 );
 notificacoesRouter.delete(
   '/push/inscricao',
-  requireAdmin,
+  requirePush,
   pushNotificationsRateLimiter,
   validateBody(pushRemocaoSchema),
   notificacoesController.removerInscricao
 );
 notificacoesRouter.post(
   '/push/teste',
-  requireAdmin,
+  requirePush,
   pushNotificationsRateLimiter,
   notificacoesController.enviarTeste
 );

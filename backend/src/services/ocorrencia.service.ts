@@ -18,6 +18,8 @@ export const ocorrenciaPublicaInclude = {
 /** Authenticated shape: equipment plus who created, edited and resolved the occurrence ({ id, nome } only). */
 export const ocorrenciaInclude = {
   ...ocorrenciaPublicaInclude,
+  // Who had the unit when the problem was found ("devolver com problema").
+  emprestimo: { select: { id: true, solicitanteNome: true, responsavel: { select: { id: true, nome: true } } } },
   ...autoriaOcorrenciaInclude,
 };
 
@@ -30,6 +32,7 @@ export interface OcorrenciaCreateInput {
 }
 
 export interface OcorrenciaUpdateInput {
+  tipo?: OcorrenciaCreateInput['tipo'];
   problema?: string;
   descricao?: string;
   numero?: string;
@@ -55,6 +58,8 @@ export async function listarOcorrenciasPublicas() {
 export interface AgendamentoAfetado {
   id: number;
   solicitanteNome: string;
+  /** Dropped by the controller (semNomesDeAgendamentos). */
+  responsavelId: number;
   dataAgendada: Date | null;
   dataPrevistaDevolucao: Date | null;
 }
@@ -80,69 +85,180 @@ async function listarAgendamentosAfetados(
   if (ids.length === 0) return [];
   return tx.emprestimo.findMany({
     where: { id: { in: ids } },
-    select: { id: true, solicitanteNome: true, dataAgendada: true, dataPrevistaDevolucao: true },
+    select: { id: true, solicitanteNome: true, responsavelId: true, dataAgendada: true, dataPrevistaDevolucao: true },
     orderBy: [{ dataAgendada: 'asc' }, { id: 'asc' }],
   });
 }
 
+/** MANUTENCAO and QUEBRADO keep the unit off the shelf while the occurrence is open. */
+const TIPOS_FORA_DA_PRATELEIRA = ['MANUTENCAO', 'QUEBRADO'] as const;
+export type TipoOcorrencia = OcorrenciaCreateInput['tipo'];
+const tiraDaPrateleira = (tipo: TipoOcorrencia): boolean => tipo !== 'OBSERVACAO';
+
 /**
- * Creates one occurrence per patrimony number. MANUTENCAO/QUEBRADO take units off the shelf and are never blocked by
- * schedules; every created occurrence carries `agendamentosAfetados`, the schedules that no longer fit afterwards
- * (empty for OBSERVACAO), so the app can warn the operator.
+ * Comparable form of a unit number: "07" and "7" are the same unit. Null when it identifies no unit (blank, "s/n",
+ * "-", "0"), so those may repeat.
  */
+export function chaveNumero(numero: string | null | undefined): string | null {
+  const limpo = (numero ?? '').trim().toLocaleLowerCase('pt-BR').replace(/\s+/g, ' ');
+  if (!limpo || /^(s\/?n|sem n.*|n\/?a|[-–—.?]+|0+)$/.test(limpo)) return null;
+  return /^\d+$/.test(limpo) ? limpo.replace(/^0+/, '') : limpo;
+}
+
+/**
+ * One unit cannot be broken or under repair twice: each open occurrence takes a unit off the shelf. Refuses a number
+ * repeated in the request (400) or already in an open MANUTENCAO/QUEBRADO of the equipment (409). Call after locking
+ * the equipment row.
+ */
+async function exigirNumerosLivres(
+  tx: Prisma.TransactionClient,
+  equipamentoId: number,
+  numeros: ReadonlyArray<string | null | undefined>,
+  ignorarId?: number,
+): Promise<void> {
+  const chaves = numeros.map(chaveNumero).filter((chave) => chave !== null);
+  if (chaves.length === 0) return;
+  if (new Set(chaves).size !== chaves.length) throw new AppError(400, 'backend.ocorrencias.numero_repetido');
+  const abertas = await tx.ocorrencia.findMany({
+    where: { equipamentoId, status: 'ABERTO', tipo: { in: [...TIPOS_FORA_DA_PRATELEIRA] } },
+    select: { id: true, numero: true },
+  });
+  if (abertas.some((aberta) => aberta.id !== ignorarId && chaves.includes(chaveNumero(aberta.numero) ?? ''))) {
+    throw new AppError(409, 'backend.ocorrencias.numero_ja_aberto');
+  }
+}
+
+/** A deactivated model cannot have open MANUTENCAO/QUEBRADO occurrences (owner decision 14/12/2026). */
+async function exigirEquipamentoAtivo(tx: Prisma.TransactionClient, equipamentoId: number): Promise<void> {
+  if (await tx.equipamento.count({ where: { id: equipamentoId, ativo: false } })) {
+    throw new AppError(409, 'backend.ocorrencias.equipamento_inativo');
+  }
+}
+
+/** One unit of an occurrence about to be created. */
+export interface UnidadeComProblema {
+  tipo: TipoOcorrencia;
+  problema: string;
+  descricao: string;
+  numero?: string | null;
+}
+
+/**
+ * Opens one occurrence per unit of a single equipment, inside the caller's transaction (which locked the equipment
+ * row). MANUTENCAO/QUEBRADO take units off the shelf and are never blocked by schedules; the returned
+ * `agendamentosAfetados` lists the schedules that no longer fit afterwards, so the app can warn the operator.
+ */
+export async function abrirOcorrencias(
+  tx: Prisma.TransactionClient,
+  equipamentoId: number,
+  unidades: UnidadeComProblema[],
+  actorId: number,
+  emprestimoId?: number,
+) {
+  const fora = unidades.filter((unidade) => tiraDaPrateleira(unidade.tipo));
+  if (fora.length > 0) {
+    await exigirEquipamentoAtivo(tx, equipamentoId);
+    await exigirNumerosLivres(tx, equipamentoId, fora.map((unidade) => unidade.numero));
+    await decrementarComSeguranca(tx, new Map([[equipamentoId, fora.length]]));
+  }
+  const criadas = [];
+  for (const { tipo, problema, descricao, numero } of unidades) {
+    const criada = await tx.ocorrencia.create({
+      data: { equipamentoId, tipo, problema, descricao, numero: numero || null, criadoPorId: actorId, ...(emprestimoId ? { emprestimoId } : {}) },
+      include: ocorrenciaInclude,
+    });
+    await writeAuditLog(tx, actorId, 'CREATE', 'Ocorrencia', criada.id,
+      ['equipamentoId', 'tipo', 'problema', 'descricao', 'numero', ...(emprestimoId ? ['emprestimoId'] : [])],
+      { depois: { equipamentoId, tipo, emprestimoId } });
+    criadas.push(criada);
+  }
+  const quebradas = unidades.filter((unidade) => unidade.tipo === 'QUEBRADO').length;
+  if (quebradas > 0) {
+    await tx.equipamento.update({ where: { id: equipamentoId }, data: { quantidadeQuebrada: { increment: quebradas } } });
+  }
+  const agendamentosAfetados = fora.length > 0 ? await listarAgendamentosAfetados(tx, equipamentoId, Date.now()) : [];
+  return criadas.map((criada) => ({ ...criada, agendamentosAfetados }));
+}
+
+/** Creates one occurrence per patrimony number (see abrirOcorrencias). */
 export async function criarOcorrencias(dados: OcorrenciaCreateInput, actorId: number) {
   const { equipamentoId, tipo, problema, descricao, numeros } = dados;
-  const quantidade = numeros.length;
-  const reduzCapacidade = tipo === 'MANUTENCAO' || tipo === 'QUEBRADO';
-
   return runTransaction(async (tx) => {
-    if (reduzCapacidade) {
-      await bloquearEquipamentos(tx, [equipamentoId]);
-      await decrementarComSeguranca(tx, new Map([[equipamentoId, quantidade]]));
-    }
-
-    const criadas = await Promise.all(
-      numeros.map(async (numero) => {
-        const criada = await tx.ocorrencia.create({
-          data: { equipamentoId, tipo, problema, descricao, numero, criadoPorId: actorId },
-          include: ocorrenciaInclude,
-        });
-        await writeAuditLog(tx, actorId, 'CREATE', 'Ocorrencia', criada.id,
-          ['equipamentoId', 'tipo', 'problema', 'descricao', 'numero']);
-        return criada;
-      })
-    );
-
-    if (tipo === 'QUEBRADO') {
-      await tx.equipamento.update({
-        where: { id: equipamentoId },
-        data: { quantidadeQuebrada: { increment: quantidade } },
-      });
-    }
-
-    const agendamentosAfetados = reduzCapacidade ? await listarAgendamentosAfetados(tx, equipamentoId, Date.now()) : [];
-    return criadas.map((criada) => ({ ...criada, agendamentosAfetados }));
+    if (tiraDaPrateleira(tipo)) await bloquearEquipamentos(tx, [equipamentoId]);
+    return abrirOcorrencias(tx, equipamentoId, numeros.map((numero) => ({ tipo, problema, descricao, numero })), actorId);
   });
 }
 
+/**
+ * Edits an occurrence. Changing `tipo` (only while it is open) moves the unit accordingly: on or off the shelf, in or
+ * out of the broken count. Returns `agendamentosAfetados` like a new occurrence.
+ */
 export async function atualizarOcorrencia(id: number, dados: OcorrenciaUpdateInput, actorId: number) {
-  const { problema, descricao, numero, medidasTomadas } = dados;
+  const { tipo, problema, descricao, numero, medidasTomadas } = dados;
 
   return runTransaction(async (tx) => {
+    await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM "Ocorrencia" WHERE id = ${id} FOR UPDATE`;
+    const atual = await tx.ocorrencia.findUnique({ where: { id } });
+    if (!atual) throw new AppError(404, 'backend.geral.registro_nao_encontrado');
+    const { equipamentoId } = atual;
+    const novoTipo = tipo ?? atual.tipo;
+    const mudouTipo = novoTipo !== atual.tipo;
+    if (mudouTipo && atual.status !== 'ABERTO') throw new AppError(409, 'backend.ocorrencias.ja_resolvida');
+
+    const sai = tiraDaPrateleira(novoTipo) && !tiraDaPrateleira(atual.tipo);
+    const mudouNumero = numero !== undefined && chaveNumero(numero) !== chaveNumero(atual.numero);
+    if (atual.status === 'ABERTO' && tiraDaPrateleira(novoTipo) && (sai || mudouNumero)) {
+      await bloquearEquipamentos(tx, [equipamentoId]);
+      await exigirNumerosLivres(tx, equipamentoId, [numero ?? atual.numero], id);
+    }
+    if (mudouTipo) {
+      if (sai) {
+        await exigirEquipamentoAtivo(tx, equipamentoId);
+        await decrementarComSeguranca(tx, new Map([[equipamentoId, 1]]));
+      }
+      const volta = tiraDaPrateleira(atual.tipo) && !tiraDaPrateleira(novoTipo);
+      const quebradas = Number(novoTipo === 'QUEBRADO') - Number(atual.tipo === 'QUEBRADO');
+      if (volta || quebradas !== 0) {
+        await tx.equipamento.update({
+          where: { id: equipamentoId },
+          data: {
+            ...(volta ? { quantidadeDisponivel: { increment: 1 } } : {}),
+            ...(quebradas !== 0 ? { quantidadeQuebrada: { increment: quebradas } } : {}),
+          },
+        });
+      }
+    }
+
     const atualizada = await tx.ocorrencia.update({
       where: { id },
       data: {
+        ...(mudouTipo ? { tipo: novoTipo } : {}),
         problema, descricao, numero, ...(medidasTomadas !== undefined ? { medidasTomadas } : {}),
         atualizadoPorId: actorId, atualizadoEm: new Date(),
       },
       include: ocorrenciaInclude,
     });
-    await writeAuditLog(tx, actorId, 'UPDATE', 'Ocorrencia', id, Object.keys(dados));
-    return atualizada;
+    await writeAuditLog(tx, actorId, 'UPDATE', 'Ocorrencia', id, Object.keys(dados),
+      mudouTipo ? { antes: { tipo: atual.tipo }, depois: { tipo: novoTipo } } : undefined);
+    return { ...atualizada, agendamentosAfetados: sai ? await listarAgendamentosAfetados(tx, equipamentoId, Date.now()) : [] };
   });
 }
 
-export async function resolverOcorrencia(id: number, medidasTomadas: string, actorId: number) {
+export type DesfechoOcorrencia = 'CONSERTADO' | 'BAIXA';
+
+/**
+ * Closes an occurrence. A MANUTENCAO/QUEBRADO unit goes back to the shelf (CONSERTADO, the default) or leaves the
+ * inventory for good (BAIXA: one unit less in the total; administrators only).
+ */
+export async function resolverOcorrencia(
+  id: number,
+  medidasTomadas: string,
+  actor: { id: number; nivelAcesso: string },
+  desfechoPedido: DesfechoOcorrencia = 'CONSERTADO',
+) {
+  if (desfechoPedido === 'BAIXA' && actor.nivelAcesso !== 'ADMINISTRADOR') {
+    throw new AppError(403, 'backend.ocorrencias.baixa_somente_admin');
+  }
   return runTransaction(async (tx) => {
     await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM "Ocorrencia" WHERE id = ${id} FOR UPDATE`;
     const ocorrenciaAtual = await tx.ocorrencia.findUnique({ where: { id } });
@@ -154,10 +270,13 @@ export async function resolverOcorrencia(id: number, medidasTomadas: string, act
     if (ocorrenciaAtual.status === 'RESOLVIDO') {
       throw new AppError(409, 'backend.geral.registro_duplicado');
     }
+    const foraDaPrateleira = tiraDaPrateleira(ocorrenciaAtual.tipo);
+    // An OBSERVACAO never held a unit, so it has no outcome.
+    const desfecho = foraDaPrateleira ? desfechoPedido : null;
 
     const claim = await tx.ocorrencia.updateMany({
       where: { id, status: 'ABERTO' },
-      data: { status: 'RESOLVIDO', resolvidoEm: new Date(), medidasTomadas, resolvidoPorId: actorId },
+      data: { status: 'RESOLVIDO', resolvidoEm: new Date(), medidasTomadas, resolvidoPorId: actor.id, desfecho },
     });
     if (claim.count !== 1) throw new AppError(409, 'backend.geral.registro_duplicado');
 
@@ -166,18 +285,24 @@ export async function resolverOcorrencia(id: number, medidasTomadas: string, act
       include: ocorrenciaInclude,
     });
 
-    if (resolvida.tipo === 'MANUTENCAO' || resolvida.tipo === 'QUEBRADO') {
-      await tx.equipamento.update({
+    if (foraDaPrateleira) {
+      const equipamento = await tx.equipamento.update({
         where: { id: resolvida.equipamentoId },
         data: {
-          quantidadeDisponivel: { increment: 1 },
+          ...(desfecho === 'BAIXA' ? { quantidadeTotal: { decrement: 1 } } : { quantidadeDisponivel: { increment: 1 } }),
           ...(resolvida.tipo === 'QUEBRADO' ? { quantidadeQuebrada: { decrement: 1 } } : {}),
         },
       });
+      if (desfecho === 'BAIXA') {
+        await writeAuditLog(tx, actor.id, 'WRITE_OFF', 'Equipamento', resolvida.equipamentoId, ['quantidadeTotal'], {
+          antes: { quantidadeTotal: equipamento.quantidadeTotal + 1 }, depois: { quantidadeTotal: equipamento.quantidadeTotal },
+        });
+      }
     }
 
-    await writeAuditLog(tx, actorId, 'RESOLVE', 'Ocorrencia', id,
-      ['status', 'resolvidoEm', 'medidasTomadas']);
+    await writeAuditLog(tx, actor.id, 'RESOLVE', 'Ocorrencia', id,
+      ['status', 'resolvidoEm', 'medidasTomadas', ...(desfecho ? ['desfecho'] : [])],
+      { antes: { status: 'ABERTO' }, depois: { status: 'RESOLVIDO', desfecho, equipamentoId: resolvida.equipamentoId } });
 
     return resolvida;
   });
@@ -203,6 +328,7 @@ export async function excluirOcorrencia(id: number, actorId: number) {
 
     await tx.ocorrencia.delete({ where: { id } });
     await writeAuditLog(tx, actorId, 'DELETE', 'Ocorrencia', id,
-      ['equipamentoId', 'tipo', 'problema', 'descricao', 'numero', 'status', 'resolvidoEm', 'medidasTomadas']);
+      ['equipamentoId', 'tipo', 'problema', 'descricao', 'numero', 'status', 'resolvidoEm', 'medidasTomadas'],
+      { antes: { equipamentoId: ocorrencia.equipamentoId, tipo: ocorrencia.tipo, status: ocorrencia.status, emprestimoId: ocorrencia.emprestimoId } });
   });
 }

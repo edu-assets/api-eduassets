@@ -49,6 +49,8 @@ export const pushPreferenciasSchema = z.object({
   emprestimo: z.boolean('backend.notificacoes.preferencias_invalidas'),
   devolucao: z.boolean('backend.notificacoes.preferencias_invalidas'),
   ocorrencia: z.boolean('backend.notificacoes.preferencias_invalidas'),
+  /** Reminders: due and late returns, reservations about to start, end-of-shift summary. */
+  prazo: z.boolean('backend.notificacoes.preferencias_invalidas').optional(),
 });
 
 export const pushInscricaoSchema = z.object({

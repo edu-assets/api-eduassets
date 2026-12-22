@@ -12,6 +12,7 @@ export const ocorrenciaCreateSchema = z.object({
 });
 
 export const ocorrenciaUpdateSchema = z.object({
+  tipo: z.enum(['OBSERVACAO', 'MANUTENCAO', 'QUEBRADO']).optional(),
   problema: z.string().trim().min(1).max(100).optional(),
   descricao: z.string().trim().min(1).max(2000).optional(),
   numero: z.string().trim().max(50).optional(),
@@ -20,6 +21,8 @@ export const ocorrenciaUpdateSchema = z.object({
 
 export const ocorrenciaResolverSchema = z.object({
   medidasTomadas: z.string().trim().min(1, 'Descreva as medidas tomadas.').max(2000),
+  /** MANUTENCAO/QUEBRADO: back on the shelf (default) or written off from the total (administrators only). */
+  desfecho: z.enum(['CONSERTADO', 'BAIXA']).optional(),
 });
 
 export type OcorrenciaCreateSchemaInput = z.infer<typeof ocorrenciaCreateSchema>;

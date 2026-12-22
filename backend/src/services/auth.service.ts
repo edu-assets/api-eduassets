@@ -8,6 +8,8 @@ import { publicarLoginRfid } from '../lib/rfidBridge.js';
 import { logger } from '../lib/logger.js';
 import { writeAuditLog } from '../lib/auditLog.js';
 import { assertRfidAllowedForAccount } from '../lib/rfidPolicy.js';
+import { encerrarSessao, lembrarSessaoEncerrada } from '../lib/sessoesEncerradas.js';
+import { avisarConta, type Idioma } from './passwordRecovery.service.js';
 
 const RFID_BRIDGE_SECRET = process.env.RFID_BRIDGE_SECRET;
 // Random per-process dummy hash prevents account existence from skipping bcrypt work.
@@ -100,7 +102,7 @@ export async function obterPerfil(usuarioId: number) {
   };
 }
 
-export async function alterarSenha(usuarioId: number, senhaAtual: string, novaSenha: string) {
+export async function alterarSenha(usuarioId: number, senhaAtual: string, novaSenha: string, idioma: Idioma = 'pt') {
   const usuario = await prisma.usuario.findUnique({ where: { id: usuarioId } });
   if (!usuario) {
     throw new AppError(401, 'backend.auth.usuario_nao_existe');
@@ -122,17 +124,30 @@ export async function alterarSenha(usuarioId: number, senhaAtual: string, novaSe
     await writeAuditLog(tx, usuario.id, 'PASSWORD_CHANGE', 'Usuario', usuario.id, ['passwordHash', 'sessionVersion']);
     return changed;
   }).finally(() => invalidarUsuarioSessao(usuario.id));
+  avisarConta(usuario, 'senha_alterada', idioma);
   // Reissue only the current session at the new version; other sessions are revoked.
   return signToken({ sub: updated.id, nivelAcesso: updated.nivelAcesso, sessionVersion: updated.sessionVersion });
 }
 
-export async function logout(usuarioId: number): Promise<void> {
+/** Ends only the session of this device; the others keep working. */
+export async function logout(usuarioId: number, sessao: { jti: string; exp: number }): Promise<void> {
+  const expiraEm = new Date(sessao.exp * 1000);
+  await prisma.$transaction(async (tx) => {
+    await encerrarSessao(tx, sessao.jti, expiraEm);
+    await writeAuditLog(tx, usuarioId, 'LOGOUT', 'Usuario', usuarioId, []);
+  });
+  lembrarSessaoEncerrada(sessao.jti, expiraEm);
+}
+
+/** "Sair de todos os aparelhos": revokes every session and stops notifications everywhere. */
+export async function logoutTodos(usuarioId: number): Promise<void> {
   await prisma.$transaction(async (tx) => {
     await tx.usuario.update({
       where: { id: usuarioId },
       data: { sessionVersion: { increment: 1 } },
     });
-    await writeAuditLog(tx, usuarioId, 'LOGOUT', 'Usuario', usuarioId, ['sessionVersion']);
+    await tx.pushSubscription.deleteMany({ where: { usuarioId } });
+    await writeAuditLog(tx, usuarioId, 'LOGOUT_ALL', 'Usuario', usuarioId, ['sessionVersion']);
   }).finally(() => invalidarUsuarioSessao(usuarioId));
 }
 

@@ -3,7 +3,7 @@ import { publicLoan } from '../lib/publicDto.js';
 import * as emprestimosService from '../services/emprestimo.service.js';
 import { dispararNotificacao } from '../services/notificacao.service.js';
 import { emprestimoListQuerySchema } from '../schemas/emprestimo.schema.js';
-import { emprestimosVisiveis, responsavelDoProfessor, semNomesParaProfessor } from '../lib/professor.js';
+import { emprestimosVisiveis, responsavelDoProfessor, semNomesDeAgendamentos, semNomesParaProfessor } from '../lib/professor.js';
 
 function responderQueryInvalida(res: Response, detalhes: Array<{ campo: string; mensagem: string }>): void {
   res.status(400).json({ erro: 'backend.validacao.dados_invalidos', detalhes });
@@ -42,10 +42,13 @@ export async function listar(req: Request, res: Response): Promise<void> {
   res.json({ items: page.items.map(publicLoan), nextCursor: page.nextCursor, limit });
 }
 
+/** The caller as the loan rules see it. */
+function ator(req: Request): emprestimosService.AtorEmprestimo {
+  return { id: req.user!.sub, nivelAcesso: req.user!.nivelAcesso, professor: responsavelDoProfessor(req.user) !== null };
+}
+
 export async function criar(req: Request, res: Response): Promise<void> {
-  const criado = await emprestimosService.criarEmprestimo(req.body, req.user!.sub, {
-    prazoNoDiaEscolar: responsavelDoProfessor(req.user) !== null,
-  });
+  const criado = await emprestimosService.criarEmprestimo(req.body, ator(req));
   // Post-commit and fire-and-forget: push delivery can never delay or fail the request.
   dispararNotificacao({
     tipo: criado.status === 'AGENDADO' ? 'AGENDAMENTO_CRIADO' : 'EMPRESTIMO_CRIADO',
@@ -59,8 +62,18 @@ export async function criar(req: Request, res: Response): Promise<void> {
 
 export async function atualizarItens(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);
-  const atualizado = await emprestimosService.atualizarItensEmprestimo(id, req.body.itens, req.user!.sub);
+  const atualizado = await emprestimosService.atualizarItensEmprestimo(id, req.body.itens, ator(req));
   res.json(atualizado);
+}
+
+/** PATCH /emprestimos/:id/dados: requester, responsible person and note (teacher accounts: note only). */
+export async function corrigirDados(req: Request, res: Response): Promise<void> {
+  res.json(await emprestimosService.corrigirDadosEmprestimo(Number(req.params.id), req.body, ator(req)));
+}
+
+/** PATCH /emprestimos/:id/agendamento: new window and items of a schedule, before its pickup. */
+export async function alterarAgendamento(req: Request, res: Response): Promise<void> {
+  res.json(await emprestimosService.alterarAgendamento(Number(req.params.id), req.body, ator(req)));
 }
 
 /** PATCH /emprestimos/:id/prazo: new expected return of an open loan (teacher accounts: same school day). */
@@ -110,7 +123,13 @@ export async function reabrir(req: Request, res: Response): Promise<void> {
 export async function devolver(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);
   // Optional itens = partial return. The response carries devolvidosAgora (what came back in this call).
-  const devolvido = await emprestimosService.devolverEmprestimo(id, req.body.dataDevolucao, req.user!.sub, req.body.itens);
+  const devolvido = await emprestimosService.devolverEmprestimo(id, req.body.dataDevolucao, req.user!.sub, req.body.itens, req.body.problemas);
+  for (const ocorrencia of devolvido.ocorrencias) {
+    dispararNotificacao({
+      tipo: 'OCORRENCIA_REGISTRADA', autorId: req.user!.sub, entidadeId: ocorrencia.id,
+      itens: [{ equipamentoId: ocorrencia.equipamentoId, quantidade: 1 }], tipoOcorrencia: ocorrencia.tipo,
+    });
+  }
   dispararNotificacao({
     tipo: 'DEVOLUCAO_REGISTRADA',
     autorId: req.user!.sub,
@@ -118,5 +137,5 @@ export async function devolver(req: Request, res: Response): Promise<void> {
     solicitanteNome: devolvido.solicitanteNome,
     itens: devolvido.devolvidosAgora,
   });
-  res.json(devolvido);
+  res.json({ ...devolvido, ocorrencias: semNomesDeAgendamentos(req.user, devolvido.ocorrencias) });
 }

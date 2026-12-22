@@ -5,6 +5,8 @@ import { initRfidBridge } from './lib/rfidBridge.js';
 import { logger } from './lib/logger.js';
 import { getRuntimeConfig } from './config/runtimeConfig.js';
 import { prisma } from './lib/prisma.js';
+import { iniciarLembretes } from './lib/lembretes.js';
+import { iniciarRetencao } from './services/retencao.service.js';
 
 const { port: PORT, host: HOST } = getRuntimeConfig();
 
@@ -15,6 +17,8 @@ if (process.env.RFID_BRIDGE_ENABLED === 'true') {
 
 server.listen(PORT, HOST, () => {
   logger.info(`Servidor rodando em http://${HOST}:${PORT}`);
+  iniciarRetencao();
+  iniciarLembretes();
 });
 
 function shutdown(signal: string): void {

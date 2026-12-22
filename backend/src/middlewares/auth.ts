@@ -3,10 +3,8 @@ import { verifyToken, AppJwtPayload } from '../lib/jwt.js';
 import { clearSessionCookie, getSessionCookieToken } from '../lib/sessionCookie.js';
 import { isTrustedOrigin } from './csrf.js';
 import { obterUsuarioSessao } from '../lib/sessionUserCache.js';
-import {
-  registrarAtividadeAdmin,
-  sessaoAdminExpirada,
-} from '../lib/adminActivity.js';
+import { limiteInatividade, registrarAtividade, sessaoInativa } from '../lib/adminActivity.js';
+import { sessaoEncerrada } from '../lib/sessoesEncerradas.js';
 
 declare global {
   namespace Express {
@@ -16,7 +14,7 @@ declare global {
   }
 }
 
-/** Header sent by background refreshes so they never count as administrator activity. */
+/** Header sent by background refreshes so they never count as activity of the person. */
 export const ATIVIDADE_HEADER = 'X-EduAssets-Atividade';
 export const ATIVIDADE_PASSIVA = 'passiva';
 
@@ -27,8 +25,8 @@ export function marcarPassivo(_req: Request, res: Response, next: NextFunction):
 }
 
 /**
- * A passive request keeps every authentication check (user, active flag, sessionVersion, admin idle expiry) and only
- * skips renewing the idle timer. The header can therefore only shorten an administrator session, never extend it.
+ * A passive request keeps every authentication check (user, active flag, sessionVersion, idle expiry) and only
+ * skips renewing the idle timer. The header can therefore only shorten a session, never extend it.
  */
 export function requisicaoPassiva(req: Request, res: Response): boolean {
   if (res.locals.atividadePassiva === true) return true;
@@ -36,11 +34,7 @@ export function requisicaoPassiva(req: Request, res: Response): boolean {
 }
 
 export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
-  const header = req.headers.authorization;
-  const bearerToken = header?.startsWith('Bearer ') ? header.slice(7) : null;
-  const cookieToken = getSessionCookieToken(req);
-  const usingCookie = cookieToken !== null;
-  const token = cookieToken ?? bearerToken;
+  const token = getSessionCookieToken(req);
 
   if (!token) {
     res.status(401).json({ erro: 'backend.auth.autenticacao_necessaria' });
@@ -48,7 +42,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   }
 
   const isMutatingMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
-  if (usingCookie && isMutatingMethod && !isTrustedOrigin(req.get('origin'))) {
+  if (isMutatingMethod && !isTrustedOrigin(req.get('origin'))) {
     res.status(403).json({ erro: 'backend.auth.origem_nao_permitida' });
     return;
   }
@@ -57,7 +51,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   try {
     payload = verifyToken(token);
   } catch {
-    if (usingCookie) clearSessionCookie(req, res);
+    clearSessionCookie(req, res);
     res.status(401).json({ erro: 'backend.auth.token_invalido' });
     return;
   }
@@ -67,31 +61,31 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   const usuario = await obterUsuarioSessao(payload.sub, { fresco: isMutatingMethod });
 
   if (!usuario) {
-    if (usingCookie) clearSessionCookie(req, res);
+    clearSessionCookie(req, res);
     res.status(401).json({ erro: 'backend.auth.usuario_nao_existe' });
     return;
   }
 
   if (!usuario.ativo) {
-    if (usingCookie) clearSessionCookie(req, res);
+    clearSessionCookie(req, res);
     res.status(401).json({ erro: 'backend.auth.usuario_inativo' });
     return;
   }
 
-  if (payload.sessionVersion !== usuario.sessionVersion) {
-    if (usingCookie) clearSessionCookie(req, res);
+  if (payload.sessionVersion !== usuario.sessionVersion || await sessaoEncerrada(payload.jti)) {
+    clearSessionCookie(req, res);
     res.status(401).json({ erro: 'backend.auth.token_invalido' });
     return;
   }
 
-  // Se o nível atual no banco é ADMINISTRADOR, aplica o timeout de 30 minutos de inatividade
-  if (usuario.nivelAcesso === 'ADMINISTRADOR') {
-    if (sessaoAdminExpirada(payload.jti, payload.iat)) {
-      if (usingCookie) clearSessionCookie(req, res);
+  const limite = limiteInatividade(usuario);
+  if (limite !== null) {
+    if (sessaoInativa(payload.jti, payload.iat, limite)) {
+      clearSessionCookie(req, res);
       res.status(401).json({ erro: 'backend.auth.sessao_expirada', sessaoExpirada: true });
       return;
     }
-    if (!requisicaoPassiva(req, res)) registrarAtividadeAdmin(payload.jti);
+    if (!requisicaoPassiva(req, res)) registrarAtividade(payload.jti);
   }
 
   // Armazena no req.user o sub e o nível de acesso fresco do banco
@@ -119,9 +113,9 @@ export async function requireAdmin(req: Request, res: Response, next: NextFuncti
   });
 }
 
-/** Authenticate requests that supply a bearer token while retaining Guest Mode for anonymous reads. */
+/** Authenticate requests that carry a session cookie while retaining Guest Mode for anonymous reads. */
 export async function optionalAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
-  if (!req.headers.authorization && !getSessionCookieToken(req)) {
+  if (!getSessionCookieToken(req)) {
     next();
     return;
   }

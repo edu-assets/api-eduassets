@@ -2,7 +2,7 @@ import type { Request, Response } from 'express';
 import { publicOccurrence } from '../lib/publicDto.js';
 import * as ocorrenciasService from '../services/ocorrencia.service.js';
 import { dispararNotificacao } from '../services/notificacao.service.js';
-import { ocorrenciasVisiveis } from '../lib/professor.js';
+import { ocorrenciasVisiveis, semNomesDeAgendamentos } from '../lib/professor.js';
 
 export async function listar(req: Request, res: Response): Promise<void> {
   if (req.user) {
@@ -26,19 +26,19 @@ export async function criar(req: Request, res: Response): Promise<void> {
       tipoOcorrencia: primeira.tipo,
     });
   }
-  res.status(201).json(criadas);
+  res.status(201).json(semNomesDeAgendamentos(req.user, criadas));
 }
 
 export async function atualizar(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);
   const atualizada = await ocorrenciasService.atualizarOcorrencia(id, req.body, req.user!.sub);
-  res.json(atualizada);
+  res.json(semNomesDeAgendamentos(req.user, [atualizada])[0]);
 }
 
 export async function resolver(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);
-  const { medidasTomadas } = req.body;
-  const resolvida = await ocorrenciasService.resolverOcorrencia(id, medidasTomadas, req.user!.sub);
+  const { medidasTomadas, desfecho } = req.body;
+  const resolvida = await ocorrenciasService.resolverOcorrencia(id, medidasTomadas, { id: req.user!.sub, nivelAcesso: req.user!.nivelAcesso }, desfecho);
   res.json(resolvida);
 }
 

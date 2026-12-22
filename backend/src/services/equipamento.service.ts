@@ -15,8 +15,6 @@ export interface EquipamentoUpdateInput {
   modelo?: string;
   ativo?: boolean;
   quantidadeTotal?: number;
-  quantidadeDisponivel?: number;
-  quantidadeQuebrada?: number;
 }
 
 export async function listarEquipamentos() {
@@ -83,14 +81,13 @@ export async function criarEquipamento(dados: EquipamentoCreateInput, actorId: n
       include: { categoria: true, ...autoriaEquipamentoInclude },
     });
     await writeAuditLog(tx, actorId, 'CREATE', 'Equipamento', criado.id,
-      ['categoriaId', 'modelo', 'quantidadeTotal', 'quantidadeDisponivel']);
+      ['categoriaId', 'modelo', 'quantidadeTotal', 'quantidadeDisponivel'], { depois: { quantidadeTotal } });
     return criado;
   });
 }
 
 export async function atualizarEquipamento(id: number, dados: EquipamentoUpdateInput, actorId: number) {
-  const { modelo, ativo, quantidadeTotal, quantidadeDisponivel, quantidadeQuebrada } = dados;
-  const mexeEstoque = quantidadeTotal !== undefined || quantidadeDisponivel !== undefined || quantidadeQuebrada !== undefined;
+  const { modelo, ativo, quantidadeTotal } = dados;
 
   return runTransaction(async (tx) => {
     // Serialize admin stock edits with loan and occurrence inventory updates.
@@ -101,44 +98,37 @@ export async function atualizarEquipamento(id: number, dados: EquipamentoUpdateI
     if (modelo !== undefined) await exigirModeloUnico(tx, atual.categoriaId, modelo, id);
     if (ativo === false && atual.ativo) await exigirDesativavel(tx, id);
     if (ativo === true && atual.ativo === false) await exigirCategoriaAtiva(tx, atual.categoriaId);
-    if (mexeEstoque) await validarEstoqueEditado(tx, atual, { quantidadeTotal, quantidadeDisponivel, quantidadeQuebrada });
+    if (quantidadeTotal !== undefined) await validarTotalEditado(tx, atual, quantidadeTotal);
 
-    const ajusteAutomatico = quantidadeTotal !== undefined && quantidadeDisponivel === undefined;
-    const disponivelFinal = ajusteAutomatico
-      ? atual.quantidadeDisponivel + (quantidadeTotal - atual.quantidadeTotal)
-      : quantidadeDisponivel;
+    // The delta goes to Disponivel here, on the locked row, so concurrent loans cannot be lost.
+    const quantidadeDisponivel = quantidadeTotal === undefined
+      ? undefined
+      : atual.quantidadeDisponivel + (quantidadeTotal - atual.quantidadeTotal);
     const atualizado = await tx.equipamento.update({
       where: { id },
       // Only this explicit edit (audited as UPDATE) sets atualizadoPorId; stock moves caused by loans and occurrences
       // are audited on those records and leave the equipment's editor untouched.
-      data: { modelo, ativo, quantidadeTotal, quantidadeDisponivel: disponivelFinal, quantidadeQuebrada, atualizadoPorId: actorId },
+      data: { modelo, ativo, quantidadeTotal, quantidadeDisponivel, atualizadoPorId: actorId },
       include: { categoria: true, ...autoriaEquipamentoInclude },
     });
     const campos = Object.keys(dados);
-    if (ajusteAutomatico && disponivelFinal !== atual.quantidadeDisponivel) campos.push('quantidadeDisponivel');
-    await writeAuditLog(tx, actorId, 'UPDATE', 'Equipamento', id, campos);
+    if (quantidadeDisponivel !== undefined && quantidadeDisponivel !== atual.quantidadeDisponivel) campos.push('quantidadeDisponivel');
+    const estoque = (eq: { ativo: boolean; quantidadeTotal: number; quantidadeDisponivel: number }) => ({
+      ...(ativo !== undefined ? { ativo: eq.ativo } : {}),
+      ...(quantidadeTotal !== undefined ? { quantidadeTotal: eq.quantidadeTotal, quantidadeDisponivel: eq.quantidadeDisponivel } : {}),
+    });
+    await writeAuditLog(tx, actorId, 'UPDATE', 'Equipamento', id, campos, { antes: estoque(atual), depois: estoque(atualizado) });
     return atualizado;
   });
 }
 
 type EquipamentoAtual = { id: number; quantidadeTotal: number; quantidadeDisponivel: number; quantidadeQuebrada: number };
 
-/** Stock edit checks on the locked row (unchanged rules; only run when a quantity is sent). */
-async function validarEstoqueEditado(
-  tx: Prisma.TransactionClient,
-  atual: EquipamentoAtual,
-  dados: Pick<EquipamentoUpdateInput, 'quantidadeTotal' | 'quantidadeDisponivel' | 'quantidadeQuebrada'>,
-) {
-  const { quantidadeTotal, quantidadeDisponivel, quantidadeQuebrada } = dados;
+/** Checks of a new total on the locked row. */
+async function validarTotalEditado(tx: Prisma.TransactionClient, atual: EquipamentoAtual, totalFinal: number) {
   const id = atual.id;
-  const totalFinal = quantidadeTotal ?? atual.quantidadeTotal;
-  // Total sent without Disponivel: apply the delta to Disponivel here, on the locked row, so concurrent loans cannot be lost.
-  const ajusteAutomatico = quantidadeTotal !== undefined && quantidadeDisponivel === undefined;
-  const disponivelFinal = ajusteAutomatico
-    ? atual.quantidadeDisponivel + (quantidadeTotal - atual.quantidadeTotal)
-    : quantidadeDisponivel ?? atual.quantidadeDisponivel;
+  const disponivelFinal = atual.quantidadeDisponivel + (totalFinal - atual.quantidadeTotal);
   if (disponivelFinal < 0) throw new AppError(409, 'backend.equipamentos.quantidade_em_uso');
-  const quebradaFinal = quantidadeQuebrada ?? atual.quantidadeQuebrada;
   const emprestados = await tx.itemEmprestimo.aggregate({
     where: { equipamentoId: id, emprestimo: { status: 'ABERTO' } },
     _sum: { quantidade: true, quantidadeDevolvida: true },
@@ -152,15 +142,15 @@ async function validarEstoqueEditado(
   // Units of a partial return are back on the shelf, so they are not on loan.
   const quantidadeEmprestada = (emprestados._sum.quantidade ?? 0) - (emprestados._sum.quantidadeDevolvida ?? 0);
 
-  if (quebradaFinal < ocorrenciasQuebradasAbertas ||
-      disponivelFinal + quebradaFinal + quantidadeEmprestada + manutencoesAbertas > totalFinal) {
+  if (atual.quantidadeQuebrada < ocorrenciasQuebradasAbertas ||
+      disponivelFinal + atual.quantidadeQuebrada + quantidadeEmprestada + manutencoesAbertas > totalFinal) {
     throw new AppError(409, 'backend.equipamentos.quantidade_em_uso');
   }
 
   // A capacity drop must still cover the peak occupation of open loans and schedules from now on (the row lock
   // above serializes this with schedule creation).
   const capacidadeAtual = atual.quantidadeTotal - atual.quantidadeQuebrada - manutencoesAbertas;
-  const capacidadeFinal = totalFinal - quebradaFinal - manutencoesAbertas;
+  const capacidadeFinal = totalFinal - atual.quantidadeQuebrada - manutencoesAbertas;
   if (capacidadeFinal < capacidadeAtual) {
     const agora = Date.now();
     const ocupacoes = (await carregarDisponibilidade(tx, [id], agora)).get(id)?.ocupacoes ?? [];

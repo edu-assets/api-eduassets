@@ -29,6 +29,8 @@ services:
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
       VAPID_SUBJECT: ${VAPID_SUBJECT:-}
+      # Months a closed loan keeps the borrower's name and notes (default 12; 0 keeps them forever).
+      RETENCAO_NOMES_MESES: ${RETENCAO_NOMES_MESES:-12}
     ports:
       - "127.0.0.1:${BACKEND_PORT:-3000}:3000"
     restart: unless-stopped

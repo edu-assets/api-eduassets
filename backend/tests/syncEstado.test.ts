@@ -113,7 +113,7 @@ afterEach(() => {
 });
 
 function get(path: string, token: string, headers: Record<string, string> = {}) {
-  return fetch(`${baseUrl}${path}`, { headers: { authorization: `Bearer ${token}`, ...headers } });
+  return fetch(`${baseUrl}${path}`, { headers: { cookie: `eduassets_session=${token}`, ...headers } });
 }
 function mutar(entidades: string[], falhar = false) {
   return fetch(`${baseUrl}/mutacao`, {

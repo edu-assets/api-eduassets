@@ -1,6 +1,7 @@
 import { prisma } from '../lib/prisma.js';
 import { logger } from '../lib/logger.js';
 import { enviar, isPushConfigured, type PushTarget } from '../lib/webPush.js';
+import { GRADE_HORARIA } from '../config/gradeHoraria.js';
 import { isAllowedPushEndpoint, type PushPreferencias } from '../schemas/notificacao.schema.js';
 
 export type TipoEventoNotificacao = 'EMPRESTIMO_CRIADO' | 'AGENDAMENTO_CRIADO' | 'DEVOLUCAO_REGISTRADA' | 'OCORRENCIA_REGISTRADA';
@@ -16,10 +17,15 @@ export interface EventoNotificacao {
   solicitanteNome?: string;
 }
 
+/** Reminders sent by the clock (lib/lembretes.ts), not caused by a request. */
+export type LembretePush =
+  | { tipo: 'RESERVA_PROXIMA' | 'DEVOLUCAO_PROXIMA' | 'DEVOLUCAO_ATRASADA'; responsavelId: number; emprestimoId: number; hora: number; itens: Array<{ nome: string; quantidade: number }> }
+  | { tipo: 'RESUMO_TURNO'; turno: 'manha' | 'tarde' | 'noite'; emUso: number; atrasados: number };
+
 /** Wire format read by the service worker (`v: 1`). Only the fields below may ever be sent. */
 export interface PushPayload {
   v: 1;
-  tipo: TipoEventoNotificacao | 'TESTE';
+  tipo: TipoEventoNotificacao | LembretePush['tipo'] | 'TESTE';
   titulo: string;
   corpo: string;
   url: string;
@@ -117,6 +123,35 @@ export function montarPayload(dados: DadosPayload): PushPayload {
   };
 }
 
+const TITULOS_LEMBRETE = {
+  RESERVA_PROXIMA: 'Sua reserva começa em breve',
+  DEVOLUCAO_PROXIMA: 'Hora de devolver',
+  DEVOLUCAO_ATRASADA: 'Devolução atrasada',
+} as const;
+const TITULOS_TURNO = { manha: 'Fim da manhã', tarde: 'Fim da tarde', noite: 'Fim da noite' } as const;
+
+/** Reminders carry no personal name: equipment and time for the teacher, two counts for administrators. */
+export function montarPayloadLembrete(lembrete: LembretePush, agora: Date = new Date()): PushPayload {
+  const comum = { v: 1 as const, tipo: lembrete.tipo, url: '/#panel-devolucao', criadoEm: agora.toISOString() };
+  if (lembrete.tipo === 'RESUMO_TURNO') {
+    const uso = lembrete.emUso === 1 ? '1 empréstimo ainda em uso' : `${lembrete.emUso} empréstimos ainda em uso`;
+    const atraso = lembrete.atrasados === 1 ? '1 atrasado' : `${lembrete.atrasados} atrasados`;
+    return {
+      ...comum, titulo: TITULOS_TURNO[lembrete.turno],
+      corpo: lembrete.atrasados > 0 ? `${uso} · ${atraso}` : uso,
+      tag: 'eduassets-resumo-turno',
+    };
+  }
+  const hora = new Intl.DateTimeFormat('pt-BR', { timeZone: GRADE_HORARIA.fuso, hour: '2-digit', minute: '2-digit' }).format(lembrete.hora);
+  const quando = lembrete.tipo === 'RESERVA_PROXIMA' ? `às ${hora}` : lembrete.tipo === 'DEVOLUCAO_PROXIMA' ? `até ${hora}` : `era até ${hora}`;
+  return {
+    ...comum, titulo: TITULOS_LEMBRETE[lembrete.tipo],
+    corpo: `${resumirEquipamentos(lembrete.itens)} · ${quando}`,
+    // One tag per loan: "late" replaces "due soon" instead of piling up.
+    tag: `eduassets-lembrete-${lembrete.emprestimoId}`,
+  };
+}
+
 export function montarPayloadTeste(agora: Date = new Date()): PushPayload {
   return {
     v: 1,
@@ -138,6 +173,8 @@ export interface NotificacaoRepository {
   nomeUsuario(usuarioId: number): Promise<string | null>;
   nomesEquipamentos(ids: number[]): Promise<Map<number, string>>;
   inscricoesDestino(evento: TipoEventoNotificacao, autorId: number): Promise<InscricaoDestino[]>;
+  /** Reminders: the linked teacher account of `responsavelId`, or every administrator when null. */
+  inscricoesLembrete(responsavelId: number | null): Promise<InscricaoDestino[]>;
   inscricoesDoUsuario(usuarioId: number): Promise<InscricaoDestino[]>;
   apagarInscricao(id: number): Promise<void>;
   marcarSucesso(id: number, em: Date): Promise<void>;
@@ -176,6 +213,15 @@ const prismaRepository: NotificacaoRepository = {
         usuarioId: { not: autorId },
         usuario: { ativo: true, nivelAcesso: 'ADMINISTRADOR' },
         [CAMPO_PREFERENCIA[evento]]: true,
+      },
+      select: SELECAO_DESTINO,
+    });
+  },
+  inscricoesLembrete(responsavelId) {
+    return prisma.pushSubscription.findMany({
+      where: {
+        notificarPrazo: true,
+        usuario: { ativo: true, ...(responsavelId === null ? { nivelAcesso: 'ADMINISTRADOR' as const } : { responsavelId }) },
       },
       select: SELECAO_DESTINO,
     });
@@ -258,6 +304,12 @@ export async function notificarEvento(evento: EventoNotificacao): Promise<void> 
   await enviarParaInscricoes(destinos, payload);
 }
 
+export async function notificarLembrete(lembrete: LembretePush): Promise<void> {
+  if (!isPushConfigured()) return;
+  const destinos = await repository.inscricoesLembrete(lembrete.tipo === 'RESUMO_TURNO' ? null : lembrete.responsavelId);
+  if (destinos.length) await enviarParaInscricoes(destinos, montarPayloadLembrete(lembrete));
+}
+
 /** Post-commit hook for controllers: never awaited by the response and never able to fail the request. */
 export function dispararNotificacao(evento: EventoNotificacao): void {
   try {
@@ -298,15 +350,17 @@ export async function salvarInscricao(
     notificarEmprestimo: preferencias.emprestimo,
     notificarDevolucao: preferencias.devolucao,
     notificarOcorrencia: preferencias.ocorrencia,
+    // Absent when the client predates reminders: keep what is stored (on by default).
+    notificarPrazo: preferencias.prazo,
   };
   // An endpoint that belonged to another user (shared browser) is handed over to the current user.
   const salva = await prisma.pushSubscription.upsert({
     where: { endpoint: inscricao.endpoint },
     create: { usuarioId, endpoint: inscricao.endpoint, ...campos },
     update: { usuarioId, ...campos },
-    select: { notificarEmprestimo: true, notificarDevolucao: true, notificarOcorrencia: true },
+    select: { notificarEmprestimo: true, notificarDevolucao: true, notificarOcorrencia: true, notificarPrazo: true },
   });
-  return { emprestimo: salva.notificarEmprestimo, devolucao: salva.notificarDevolucao, ocorrencia: salva.notificarOcorrencia };
+  return { emprestimo: salva.notificarEmprestimo, devolucao: salva.notificarDevolucao, ocorrencia: salva.notificarOcorrencia, prazo: salva.notificarPrazo };
 }
 
 /** Only removes a subscription owned by the caller. */

@@ -95,7 +95,19 @@ export function criarFeedMudancas(limite = LIMITE_FEED) {
 
 const feed = criarFeedMudancas();
 export const obterEstadoFeed = feed.estado;
-export const registrarMudancas = feed.registrar;
+
+const ouvintes: Array<(entidades: ReadonlySet<string>) => void> = [];
+
+/** In-process listeners told about every change published to the feed (after commit). Used by lib/lembretes.ts. */
+export function aoRegistrarMudancas(ouvinte: (entidades: ReadonlySet<string>) => void): void {
+  ouvintes.push(ouvinte);
+}
+
+export function registrarMudancas(entidades: Iterable<string>): void {
+  const conjunto = new Set(entidades);
+  feed.registrar(conjunto);
+  for (const ouvinte of ouvintes) ouvinte(conjunto);
+}
 
 type Coleta = { entidades: Set<string>; publicada: boolean };
 const coletor = new AsyncLocalStorage<Coleta>();

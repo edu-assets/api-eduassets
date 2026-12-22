@@ -53,14 +53,6 @@ test('total below units in use is rejected with 409', async () => {
   assert.equal(calls.data, undefined);
 });
 
-test('explicit total and disponivel keep the sent values', async () => {
-  const { atualizarEquipamento } = await loadService();
-  const calls = mockTx({ quantidadeTotal: 10, quantidadeDisponivel: 7, quantidadeQuebrada: 0 }, 3);
-  await atualizarEquipamento(1, { quantidadeTotal: 12, quantidadeDisponivel: 8 }, 9);
-  assert.equal(calls.data.quantidadeTotal, 12);
-  assert.equal(calls.data.quantidadeDisponivel, 8);
-});
-
 test('capacity below the peak of future schedules is rejected with quantidade_reservada', async () => {
   const { atualizarEquipamento } = await loadService();
   const hora = 3600_000;
@@ -80,10 +72,4 @@ test('capacity below the peak of future schedules is rejected with quantidade_re
   calls = mockTx({ quantidadeTotal: 20, quantidadeDisponivel: 20, quantidadeQuebrada: 0 }, 0, ocupacoes);
   await atualizarEquipamento(1, { quantidadeTotal: 15 }, 9);
   assert.equal(calls.data.quantidadeTotal, 15);
-  // Marking units as broken lowers the capacity the same way.
-  calls = mockTx({ quantidadeTotal: 20, quantidadeDisponivel: 20, quantidadeQuebrada: 0 }, 0, ocupacoes);
-  await assert.rejects(
-    atualizarEquipamento(1, { quantidadeQuebrada: 6, quantidadeDisponivel: 14 }, 9),
-    (e: unknown) => e instanceof AppError && e.chaveI18n === 'backend.equipamentos.quantidade_reservada',
-  );
 });

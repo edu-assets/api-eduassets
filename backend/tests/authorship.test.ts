@@ -139,6 +139,8 @@ function criarTx(respostas: Record<string, (args: Any) => unknown>) {
             const resposta = respostas[op];
             if (resposta) return resposta(args);
             if (metodo === 'updateMany') return { count: 1 };
+            if (metodo === 'count') return 0;
+            if (metodo === 'findMany') return [];
             return {};
           };
         },
@@ -202,9 +204,9 @@ describe('services write the author inside the audited transaction', () => {
       'equipamento.findMany': () => [{ ...equipamento, quantidadeDisponivel: 10 }],
       'ocorrencia.findMany': () => [],
       'itemEmprestimo.findMany': () => [],
-      'emprestimo.create': () => ({ id: 12, itens: [] }),
+      'emprestimo.create': (args) => ({ id: 12, ...args.data, itens: [] }),
     });
-    await m.emprestimos.criarEmprestimo({ solicitanteNome: 'X', responsavelId: 2, itens: [{ equipamentoId: 1, quantidade: 1 }] }, ACTOR);
+    await m.emprestimos.criarEmprestimo({ solicitanteNome: 'X', responsavelId: 2, itens: [{ equipamentoId: 1, quantidade: 1 }] }, { id: ACTOR, nivelAcesso: 'ADMINISTRADOR', professor: false });
     const create = t.uma('emprestimo.create');
     assert.equal(create.data.criadoPorId, ACTOR);
     assert.deepEqual(Object.keys(create.include).filter((k) => k !== 'itens').sort(), ['atualizadoPor', 'criadoPor', 'devolvidoPor']);
@@ -212,19 +214,20 @@ describe('services write the author inside the audited transaction', () => {
     assert.deepEqual(t.uma('auditLog.create').data, {
       actorId: ACTOR, action: 'CREATE', entity: 'Emprestimo', entityId: '12',
       changedFields: ['solicitanteNome', 'responsavelId', 'dataRetirada', 'observacao', 'itens'],
+      detalhes: t.uma('auditLog.create').data.detalhes,
     });
   });
 
   it('loan item edit sets atualizadoPorId and atualizadoEm', async () => {
     const t = criarTx({
-      'emprestimo.findUnique': () => ({ id: 12, status: 'ABERTO', dataPrevistaDevolucao: null }),
+      'emprestimo.findUnique': () => ({ id: 12, status: 'ABERTO', dataPrevistaDevolucao: null, createdAt: new Date() }),
       // The loan's own lines (where.emprestimoId) vs. the availability query (other open loans and schedules).
       'itemEmprestimo.findMany': (args) => (args.where.emprestimoId === 12 ? [{ equipamentoId: 1, quantidade: 1 }] : []),
       'ocorrencia.findMany': () => [],
       'equipamento.findMany': () => [{ ...equipamento, quantidadeDisponivel: 10 }],
     });
     const antes = Date.now();
-    await m.emprestimos.atualizarItensEmprestimo(12, [{ equipamentoId: 1, quantidade: 2 }], ACTOR);
+    await m.emprestimos.atualizarItensEmprestimo(12, [{ equipamentoId: 1, quantidade: 2 }], { id: ACTOR, nivelAcesso: 'ADMINISTRADOR' });
     const update = t.uma('emprestimo.update');
     assert.equal(update.where.id, 12);
     assert.equal(update.data.atualizadoPorId, ACTOR);
@@ -275,7 +278,7 @@ describe('services write the author inside the audited transaction', () => {
       'ocorrencia.findUnique': () => ({ id: 8, status: 'ABERTO' }),
       'ocorrencia.findUniqueOrThrow': () => ({ id: 8, tipo: 'QUEBRADO', equipamentoId: 1 }),
     });
-    await m.ocorrencias.resolverOcorrencia(8, 'trocado', ACTOR);
+    await m.ocorrencias.resolverOcorrencia(8, 'trocado', { id: ACTOR, nivelAcesso: 'ADMINISTRADOR' });
     const claim = t.uma('ocorrencia.updateMany');
     assert.equal(claim.data.resolvidoPorId, ACTOR);
     assert.equal('atualizadoPorId' in claim.data, false);
@@ -350,7 +353,7 @@ describe('list endpoints: authors for authenticated users, never for guests', ()
 
   const get = async (path: string, autenticado: boolean) => {
     const headers: Record<string, string> = autenticado
-      ? { authorization: `Bearer ${m.signToken({ sub: ACTOR, nivelAcesso: 'ADMINISTRADOR' })}` }
+      ? { cookie: `eduassets_session=${m.signToken({ sub: ACTOR, nivelAcesso: 'ADMINISTRADOR' })}` }
       : {};
     const resposta = await fetch(`${baseUrl}${path}`, { headers });
     assert.equal(resposta.status, 200);

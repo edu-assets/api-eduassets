@@ -7,6 +7,7 @@ import express from 'express';
 import { emprestimoListQuerySchema } from '../src/schemas/emprestimo.schema.js';
 
 process.env.NODE_ENV = 'test';
+process.env.CORS_ORIGIN = 'https://app.example.invalid';
 process.env.JWT_SECRET ??= 'synthetic-history-test-secret-0123456789abcdef';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -218,7 +219,7 @@ afterEach(() => {
 
 async function get(path: string, autenticado: boolean) {
   const headers: Record<string, string> = autenticado
-    ? { authorization: `Bearer ${m.signToken({ sub: 42, nivelAcesso: 'EDITOR' })}` }
+    ? { cookie: `eduassets_session=${m.signToken({ sub: 42, nivelAcesso: 'EDITOR' })}` }
     : {};
   const resposta = await fetch(`${baseUrl}${path}`, { headers });
   return { status: resposta.status, body: await resposta.json() as Any };
@@ -416,7 +417,8 @@ describe('PATCH /emprestimos/:id/resolver-expirado (route guard)', () => {
     const resposta = await fetch(`${baseUrl}/emprestimos/1/resolver-expirado`, {
       method: 'PATCH',
       headers: {
-        authorization: `Bearer ${m.signToken({ sub: 42, nivelAcesso: 'EDITOR' })}`,
+        cookie: `eduassets_session=${m.signToken({ sub: 42, nivelAcesso: 'EDITOR' })}`,
+        origin: process.env.CORS_ORIGIN!,
         'content-type': 'application/json',
       },
       body: JSON.stringify({ resolucao: 'NAO_RETIRADO', nota: 'Aula cancelada.' }),

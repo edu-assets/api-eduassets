@@ -53,6 +53,23 @@ export const loginIpRateLimiter = rateLimit({
   message: { erro: 'backend.seguranca.muitas_tentativas_login' },
 });
 
+/**
+ * Wrong passwords per account, whatever the IP: changing address does not buy more attempts. Successful logins do not
+ * count, and open sessions are unaffected.
+ */
+export const loginAccountRateLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 30,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => {
+    const login = typeof req.body?.login === 'string' ? req.body.login.trim().toLowerCase() : '';
+    return `account:${createHash('sha256').update(login).digest('hex')}`;
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { erro: 'backend.seguranca.muitas_tentativas_login' },
+});
+
 /** Recovery emails: per IP, plus per account so one address cannot be flooded with messages. */
 export const passwordRecoveryIpRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -99,7 +116,17 @@ export const rfidProvisionRateLimiter = rateLimit({
   message: { erro: 'backend.seguranca.muitas_provisionamentos_rfid' },
 });
 
-/** Push subscription changes and test sends: per administrator, so a shared IP does not share the budget. */
+/** Invitations send email: per administrator. */
+export const conviteRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  keyGenerator: (req) => `convite:${req.user!.sub}`,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { erro: 'backend.seguranca.muitas_requisicoes' },
+});
+
+/** Push subscription changes and test sends: per account, so a shared IP does not share the budget. */
 export const pushNotificationsRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 30,

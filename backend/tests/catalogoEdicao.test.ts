@@ -134,12 +134,26 @@ describe('atualizarCategoria', () => {
 
 describe('atualizarResponsavel', () => {
   it('updates only the supplied fields and audits them', async () => {
-    const t = criarTx({ 'responsavel.findUnique': () => ({ id: 2 }), 'responsavel.update': () => ({ id: 2 }) });
+    const t = criarTx({ 'responsavel.findUnique': () => ({ id: 2, nome: 'Fulana', ativo: true }), 'emprestimo.count': () => 0, 'responsavel.update': () => ({ id: 2 }) });
     await m.responsaveis.atualizarResponsavel(2, { cargo: 'Direção', ativo: false }, ACTOR);
     assert.deepEqual(t.uma('responsavel.update').data, { cargo: 'Direção', ativo: false });
     assert.deepEqual(t.uma('auditLog.create').data, {
       actorId: ACTOR, action: 'UPDATE', entity: 'Responsavel', entityId: '2', changedFields: ['cargo', 'ativo'],
+      detalhes: { antes: { ativo: true }, depois: { ativo: false } },
     });
+  });
+  it('refuses to deactivate someone with open loans or schedules', async () => {
+    const t = criarTx({ 'responsavel.findUnique': () => ({ id: 2, nome: 'Fulana', ativo: true }), 'emprestimo.count': () => 1 });
+    await rejeitaCom(m.responsaveis.atualizarResponsavel(2, { ativo: false }, ACTOR), 409, 'backend.responsaveis.desativar_em_uso');
+    assert.equal(t.tem('responsavel.update'), false);
+  });
+  it('refuses a name that differs from another person only by case and spaces', async () => {
+    const t = criarTx({
+      'responsavel.findUnique': () => ({ id: 2, nome: 'Fulana', ativo: true }),
+      'responsavel.findMany': () => [{ id: 2, nome: 'Fulana' }, { id: 3, nome: 'Maria  Souza' }],
+    });
+    await rejeitaCom(m.responsaveis.atualizarResponsavel(2, { nome: 'maria souza' }, ACTOR), 409, 'backend.responsaveis.nome_duplicado');
+    assert.equal(t.tem('responsavel.update'), false);
   });
   it('404 when missing', async () => {
     const t = criarTx({ 'responsavel.findUnique': () => null });
@@ -172,7 +186,7 @@ describe('criarEmprestimo with an inactive responsavel', () => {
   const dados = { solicitanteNome: 'X', responsavelId: 2, itens: [{ equipamentoId: 1, quantidade: 1 }] };
   it('is rejected with 409 before any stock or loan write', async () => {
     const t = criarTx({ 'responsavel.findUnique': () => ({ ativo: false }) });
-    await rejeitaCom(m.emprestimos.criarEmprestimo(dados, ACTOR), 409, 'backend.emprestimos.responsavel_inativo');
+    await rejeitaCom(m.emprestimos.criarEmprestimo(dados, { id: ACTOR, nivelAcesso: 'ADMINISTRADOR', professor: false }), 409, 'backend.emprestimos.responsavel_inativo');
     assert.equal(t.tem('emprestimo.create'), false);
     assert.equal(t.tem('auditLog.create'), false);
   });
@@ -186,7 +200,7 @@ describe('criarEmprestimo with an inactive responsavel', () => {
       'equipamento.updateMany': () => ({ count: 1 }),
       'emprestimo.create': () => ({ id: 1, itens: [] }),
     });
-    await m.emprestimos.criarEmprestimo(dados, ACTOR);
+    await m.emprestimos.criarEmprestimo(dados, { id: ACTOR, nivelAcesso: 'ADMINISTRADOR', professor: false });
     assert.ok(t.tem('emprestimo.create'));
   });
 });

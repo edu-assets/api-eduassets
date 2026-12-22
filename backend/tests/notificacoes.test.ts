@@ -9,7 +9,7 @@ import {
 import {
   montarPayload,
   montarPayloadTeste,
-  notificarEvento,
+  notificarEvento, notificarLembrete,
   enviarTeste,
   dispararNotificacao,
   setNotificacaoRepositoryForTests,
@@ -251,6 +251,7 @@ describe('notificarEvento delivery', () => {
     consultas: Array<{ evento: TipoEventoNotificacao; autorId: number }>;
   }
   let banco: Banco;
+  let lembretes: Array<number | null> = [];
   let enviados: Array<{ target: PushTarget; payload: string }>;
   let comportamento: (target: PushTarget) => Promise<void>;
 
@@ -268,6 +269,10 @@ describe('notificarEvento delivery', () => {
       // Mirrors the Prisma filter so the test exercises the documented recipient rules.
       return banco.inscricoes.filter((s) => s.ativo && s.admin && s.usuarioId !== autorId && s.prefs[evento]);
     },
+    inscricoesLembrete: async (responsavelId) => {
+      lembretes.push(responsavelId);
+      return banco.inscricoes;
+    },
     inscricoesDoUsuario: async (usuarioId) => banco.inscricoes.filter((s) => s.usuarioId === usuarioId),
     apagarInscricao: async (id) => { banco.apagadas.push(id); },
     marcarSucesso: async (id) => { banco.sucessos.push(id); },
@@ -278,6 +283,7 @@ describe('notificarEvento delivery', () => {
   beforeEach(() => {
     banco = { inscricoes: [], apagadas: [], sucessos: [], consultas: [] };
     enviados = [];
+    lembretes = [];
     comportamento = async () => undefined;
     setNotificacaoRepositoryForTests(repo);
     setPushConfigForTests({ publicKey: 'pub', privateKey: 'priv', subject: 'mailto:a@b.co' });
@@ -291,6 +297,18 @@ describe('notificarEvento delivery', () => {
     setNotificacaoRepositoryForTests(null);
     setPushConfigForTests(undefined);
     setPushSenderForTests(null);
+  });
+
+  it('reminders go to the teacher of the loan, and the shift summary to administrators, without personal names', async () => {
+    banco.inscricoes.push(inscricao(1, 2));
+    const hora = Date.parse('2026-12-22T11:40:00Z'); // 08:40 at the school
+    await notificarLembrete({ tipo: 'DEVOLUCAO_PROXIMA', responsavelId: 7, emprestimoId: 5, hora, itens: [{ nome: 'Tablet Positivo', quantidade: 3 }] });
+    await notificarLembrete({ tipo: 'RESUMO_TURNO', turno: 'tarde', emUso: 2, atrasados: 1 });
+    assert.deepEqual(lembretes, [7, null]);
+    const [prazo, resumo] = enviados.map(({ payload }) => JSON.parse(payload));
+    assert.equal(prazo.corpo, 'Tablet Positivo ×3 · até 08:40');
+    assert.equal(resumo.titulo, 'Fim da tarde');
+    assert.equal(resumo.corpo, '2 empréstimos ainda em uso · 1 atrasado');
   });
 
   it('does nothing and never calls the sender when push is not configured', async () => {

@@ -68,6 +68,8 @@ model Usuario {
   ativo           Boolean     @default(true)
   sessionVersion  Int         @default(0)
   rfidTokenHash   String?     @unique
+  /// Created by invitation and has not chosen a password yet.
+  convitePendente Boolean     @default(false)
   /// Teacher account: an EDITOR linked to a responsible person creates and manages only that person's loans.
   responsavelId   Int?        @unique
   createdById     Int?
@@ -105,6 +107,8 @@ model AuditLog {
   entity     String   @db.VarChar(80)
   entityId   String   @db.VarChar(120)
   changedFields String[]
+  /// Quantities, dates, status and ids before/after the change. Never names or free text (lib/auditLog.ts).
+  detalhes   Json?
   createdAt  DateTime @default(now())
   actor      Usuario  @relation(fields: [actorId], references: [id], onDelete: Restrict)
 
@@ -126,6 +130,8 @@ model Emprestimo {
   observacao      String?
   /// Required note when an expired schedule is resolved (NAO_RETIRADO, or ABERTO via a late pickup record).
   notaResolucao   String?
+  /// When the requester name and notes were erased (services/retencao.service.ts).
+  anonimizadoEm   DateTime?
   createdAt       DateTime         @default(now())
   criadoPorId     Int?
   atualizadoPorId Int?
@@ -136,6 +142,7 @@ model Emprestimo {
   atualizadoPor   Usuario?         @relation("EmprestimoAtualizadoPor", fields: [atualizadoPorId], references: [id], onDelete: SetNull)
   devolvidoPor    Usuario?         @relation("EmprestimoDevolvidoPor", fields: [devolvidoPorId], references: [id], onDelete: SetNull)
   itens           ItemEmprestimo[]
+  ocorrencias     Ocorrencia[]
 
   @@index([status])
   // Availability checks: future schedules (status = AGENDADO) by start. CHECK constraints on the scheduling dates
@@ -166,12 +173,15 @@ model ItemEmprestimo {
 model Ocorrencia {
   id              Int              @id @default(autoincrement())
   equipamentoId   Int
+  /// Loan the unit came back from ("devolver com problema").
+  emprestimoId    Int?
   numero          String?
   tipo            TipoOcorrencia
   status          StatusOcorrencia @default(ABERTO)
   problema        String
   descricao       String
   resolvidoEm     DateTime?
+  desfecho        DesfechoOcorrencia?
   medidasTomadas  String?
   createdAt       DateTime         @default(now())
   criadoPorId     Int?
@@ -179,12 +189,14 @@ model Ocorrencia {
   atualizadoEm    DateTime?
   resolvidoPorId  Int?
   equipamento     Equipamento      @relation(fields: [equipamentoId], references: [id])
+  emprestimo      Emprestimo?      @relation(fields: [emprestimoId], references: [id], onDelete: SetNull)
   criadoPor       Usuario?         @relation("OcorrenciaCriadoPor", fields: [criadoPorId], references: [id], onDelete: SetNull)
   atualizadoPor   Usuario?         @relation("OcorrenciaAtualizadoPor", fields: [atualizadoPorId], references: [id], onDelete: SetNull)
   resolvidoPor    Usuario?         @relation("OcorrenciaResolvidoPor", fields: [resolvidoPorId], references: [id], onDelete: SetNull)
 
   @@index([status])
   @@index([equipamentoId, status, tipo])
+  @@index([emprestimoId])
   @@index([criadoPorId])
   @@index([atualizadoPorId])
   @@index([resolvidoPorId])
@@ -208,6 +220,12 @@ enum TipoOcorrencia {
   OBSERVACAO
   MANUTENCAO
   QUEBRADO
+}
+
+/// How a MANUTENCAO/QUEBRADO occurrence ended: back on the shelf, or written off from the total.
+enum DesfechoOcorrencia {
+  CONSERTADO
+  BAIXA
 }
 
 enum StatusOcorrencia {
@@ -238,10 +256,19 @@ model PushSubscription {
   notificarEmprestimo Boolean   @default(true)
   notificarDevolucao  Boolean   @default(true)
   notificarOcorrencia Boolean   @default(true)
+  notificarPrazo      Boolean   @default(true)
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
   lastSuccessAt       DateTime?
   usuario             Usuario   @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
 
   @@index([usuarioId])
+}
+
+/// Sessions ended by "Sair" on one device before their token expired (lib/sessoesEncerradas.ts).
+model SessaoEncerrada {
+  jti      String   @id
+  expiraEm DateTime
+
+  @@index([expiraEm])
 }

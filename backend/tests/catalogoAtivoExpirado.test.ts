@@ -187,7 +187,7 @@ describe('atualizarCategoria: deactivate and duplicates', () => {
 describe('criarEmprestimo with inactive equipment', () => {
   it('409 before any loan write', async () => {
     const t = criarTx({ 'responsavel.findUnique': () => ({ ativo: true }), 'equipamento.count': () => 1 });
-    await rejeitaCom(m.emprestimos.criarEmprestimo({ solicitanteNome: 'X', responsavelId: 2, itens: [{ equipamentoId: 3, quantidade: 1 }] }, ACTOR),
+    await rejeitaCom(m.emprestimos.criarEmprestimo({ solicitanteNome: 'X', responsavelId: 2, itens: [{ equipamentoId: 3, quantidade: 1 }] }, { id: ACTOR, nivelAcesso: 'ADMINISTRADOR', professor: false }),
       409, 'backend.emprestimos.equipamento_inativo');
     assert.equal(t.tem('emprestimo.create'), false);
   });

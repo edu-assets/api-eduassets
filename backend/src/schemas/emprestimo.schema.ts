@@ -10,7 +10,7 @@ export const emprestimoCreateSchema = z.object({
   solicitanteNome: z.string().trim().min(1, 'Nome do solicitante é obrigatório.').max(150),
   responsavelId: positiveDatabaseIdSchema,
   /** Beyond now + 5 min (server clock) the request creates a schedule (AGENDADO) instead of an immediate loan. */
-  dataRetirada: z.string().min(1).max(64).refine((v) => !Number.isNaN(Date.parse(v)), 'Data inválida.').optional(),
+  dataRetirada: z.string().max(40).datetime({ offset: true, message: 'Data inválida.' }).optional(),
   /** Expected return (end of the reserved window): required for schedules, optional for immediate loans. */
   dataPrevistaDevolucao: z.string().max(40).datetime({ offset: true }).nullish().transform((v) => v ?? undefined),
   observacao: z.string().max(2000).optional(),
@@ -20,6 +20,22 @@ export const emprestimoCreateSchema = z.object({
 /** PATCH /emprestimos/:id/prazo ("Estender"): the new expected return of an open loan. */
 export const emprestimoPrazoSchema = z.object({
   dataPrevistaDevolucao: z.string().max(40).datetime({ offset: true }),
+}).strict();
+
+/** PATCH /emprestimos/:id/dados: corrects who asked, who answers for it and the note, without touching stock. */
+export const emprestimoDadosSchema = z.object({
+  solicitanteNome: z.string().trim().min(1, 'Nome do solicitante é obrigatório.').max(150).optional(),
+  responsavelId: positiveDatabaseIdSchema.optional(),
+  observacao: z.string().trim().max(2000).optional(),
+}).strict().refine((dados) => Object.values(dados).some((valor) => valor !== undefined), {
+  message: 'Informe ao menos um campo para atualizar.',
+});
+
+/** PATCH /emprestimos/:id/agendamento: the schedule's new window and items, all of them. */
+export const emprestimoAgendamentoSchema = z.object({
+  dataRetirada: z.string().max(40).datetime({ offset: true }),
+  dataPrevistaDevolucao: z.string().max(40).datetime({ offset: true }),
+  itens: z.array(itemEmprestimoSchema).min(1, 'É necessário informar ao menos um item.').max(100, 'O empréstimo pode conter no máximo 100 itens.'),
 }).strict();
 
 export const emprestimoUpdateItensSchema = z.object({
@@ -75,6 +91,14 @@ export type EmprestimoListQuerySchemaInput = z.infer<typeof emprestimoListQueryS
 export const emprestimoReturnSchema = z.object({
   dataDevolucao: z.string().max(40).datetime({ offset: true }).optional(),
   itens: z.array(itemEmprestimoSchema).min(1).max(100).optional(),
+  /** Units that came back with a problem, one entry per unit: each opens an occurrence linked to the loan. */
+  problemas: z.array(z.object({
+    equipamentoId: positiveDatabaseIdSchema,
+    tipo: z.enum(['OBSERVACAO', 'MANUTENCAO', 'QUEBRADO']),
+    numero: z.string().trim().max(50).optional(),
+    problema: z.string().trim().min(1, 'Problema é obrigatório.').max(100),
+    descricao: z.string().trim().min(1, 'Descrição é obrigatória.').max(2000),
+  }).strict()).min(1).max(100).optional(),
 });
 
 /** Undo a return. itens = the units that just came back (the undo of a partial return); omitted = the whole loan. */
