@@ -6,7 +6,7 @@
 
 [Português](README_PT.md) · [Frontend](frontend.md) · [Backend](backend.md) · [Documentation repository](https://github.com/edu-assets/docs-eduassets) · [Security and recovery runbook](deploy/SECURITY-OPERATIONS.md)
 
-> **Status: Official version 1.10.0.** eduAssets is a school-equipment inventory and loan-management application. Its frontend, backend, documentation, and portfolio now have separate repositories. This README describes the project as a whole; the detailed guides and release history are maintained in the central documentation repository.
+> **Status: Official version 2.0.0.** eduAssets is a school-equipment inventory and loan-management application. Its frontend, backend, documentation, and portfolio now have separate repositories. This README describes the project as a whole; the detailed guides and release history are maintained in the central documentation repository.
 
 ## Overview
 
