@@ -35,7 +35,7 @@ API Node.js / Express ── PostgreSQL
 Leitor/bridge RFID local opcional ── endpoints RFID restritos do backend
 ```
 
-A API é a fronteira de segurança. O app no navegador usa sessões exclusivamente por cookie (`HttpOnly`, `SameSite=Lax`, `Secure` em HTTPS de produção e prefixo `__Host-`) e nunca persiste JWT em `localStorage`; se não confirmar suporte à sessão por cookie, o login falha fechado. A API ainda aceita Bearer para clientes legados não-browser, não como fallback do app. Alterações autenticadas por cookie exigem `Origin` confiável. Respostas de Convidado usam allowlists minimizadas no servidor, e as permissões de escrita são aplicadas nas rotas do backend. O fluxo RFID opcional fica desabilitado ou bloqueado na implantação pública por padrão.
+A API é a fronteira de segurança. O app no navegador usa sessões exclusivamente por cookie (`HttpOnly`, `SameSite=Lax`, `Secure` em HTTPS de produção e prefixo `__Host-`) e nunca persiste JWT em `localStorage`; se não confirmar suporte à sessão por cookie, o login falha fechado. O cookie de sessão é a única credencial aceita (sem token Bearer). Entrar, recuperar a senha e toda alteração exigem `Origin` confiável. Sair encerra um aparelho ou todos, e as sessões de administrador e de professor terminam depois de um tempo sem uso. Respostas de Convidado usam allowlists minimizadas no servidor, e as permissões de escrita são aplicadas nas rotas do backend. O fluxo RFID opcional fica desabilitado ou bloqueado na implantação pública por padrão.
 
 A topologia acima corresponde ao desenho de implantação documentado; esta alteração de repositório não inspeciona, reinicia nem modifica a VM Oracle ou serviços hospedados.
 

@@ -35,7 +35,7 @@ Node.js / Express API ── PostgreSQL
 Optional local RFID reader/bridge ── restricted backend RFID endpoints
 ```
 
-The API is the security boundary. The browser application uses cookie-only sessions (`HttpOnly`, `SameSite=Lax`, `Secure` over production HTTPS, with the `__Host-` prefix) and never persists JWTs in `localStorage`; failure to confirm cookie-session capability fails closed. The API still accepts Bearer authentication for legacy non-browser clients, not as a browser fallback. Cookie-authenticated mutations require a trusted `Origin`. Guest responses use minimized server-side allowlists, and write permissions are enforced in backend routes. The optional RFID flow is disabled or blocked in the public deployment by default.
+The API is the security boundary. The browser application uses cookie-only sessions (`HttpOnly`, `SameSite=Lax`, `Secure` over production HTTPS, with the `__Host-` prefix) and never persists JWTs in `localStorage`; failure to confirm cookie-session capability fails closed. The session cookie is the only credential accepted (no Bearer tokens). Sign-in, password recovery and every mutation require a trusted `Origin`. Signing out ends one device or all of them, and administrator and teacher sessions end after a period of inactivity. Guest responses use minimized server-side allowlists, and write permissions are enforced in backend routes. The optional RFID flow is disabled or blocked in the public deployment by default.
 
 The topology above reflects the documented deployment design; this repository change does not inspect, restart, or otherwise modify the Oracle VM or hosted services.
 

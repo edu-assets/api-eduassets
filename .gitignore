@@ -160,3 +160,6 @@ backups/
 
 # Local agent session state (oh-my-claudecode)
 .omc/
+
+# Python bytecode
+__pycache__/
