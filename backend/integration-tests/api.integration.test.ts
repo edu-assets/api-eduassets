@@ -127,7 +127,8 @@ test('Guest Mode has endpoint-specific allowlists and cannot mutate records', as
   assert.ok(Array.isArray(loans.body.items));
   assert.ok(loans.body.items.length <= 1, 'Anonymous loan lists must be bounded by the requested page size.');
   assert.ok(loans.body.nextCursor === null || Number.isInteger(loans.body.nextCursor));
-  const loan = loans.body.items.find((item: Json) => item.id && (item as any).itens?.some((line: any) => line.equipamentoId === rows.equipmentId));
+  // The newest loan may belong to another test file, running at the same time on this database.
+  const loan = (await api('/emprestimos?limit=100')).body.items.find((item: Json) => item.id && (item as any).itens?.some((line: any) => line.equipamentoId === rows.equipmentId));
   assert.ok(loan, 'Expected the synthetic loan to be visible in the Guest allowlisted response.');
   assert.equal(loan.solicitanteNome, 'Convidado');
   assert.equal(loan.observacao, null);
