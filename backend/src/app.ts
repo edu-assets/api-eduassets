@@ -31,6 +31,8 @@ app.use(
   cors({
     origin: isLocalDevelopment ? true : allowedOrigins,
     credentials: true,
+    // Without it browsers repeat the permission request (OPTIONS) every few seconds. Chrome keeps it for 2 h at most.
+    maxAge: 86_400,
   })
 );
 

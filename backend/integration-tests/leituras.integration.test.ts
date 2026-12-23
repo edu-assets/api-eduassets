@@ -152,3 +152,11 @@ test('renaming the account changes the authorship shown in the lists', async () 
   assert.equal((await api('PATCH', `/usuarios/${eu.id}`, { nome: novo }, admin)).status, 200);
   assert.ok(JSON.stringify((await abrirApp())[1]).includes(novo));
 });
+
+test('browsers keep the CORS permission instead of asking before every request', async () => {
+  const resposta = await fetch(`${baseUrl}/emprestimos?status=ATIVO`, {
+    method: 'OPTIONS', headers: { origin, 'access-control-request-method': 'GET', 'access-control-request-headers': 'x-eduassets-atividade' },
+  });
+  assert.equal(resposta.status, 204);
+  assert.ok(Number(resposta.headers.get('access-control-max-age')) >= 7_200);
+});
