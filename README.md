@@ -6,7 +6,7 @@
 
 [Português](README_PT.md) · [Frontend](frontend.md) · [Backend](backend.md) · [Documentation repository](https://github.com/edu-assets/docs-eduassets) · [Security and recovery runbook](deploy/SECURITY-OPERATIONS.md)
 
-> **Status: Official version 2.0.0.** I created eduAssets to manage school-equipment inventory and loans. I split the frontend, backend, documentation and site into their own repositories. In this README I describe the project as a whole; I keep the detailed guides and release history in the central documentation repository.
+> **Status: Official version 2.1.0.** I created eduAssets to manage school-equipment inventory and loans. I split the frontend, backend, documentation and site into their own repositories. In this README I describe the project as a whole; I keep the detailed guides and release history in the central documentation repository.
 
 ## Overview
 

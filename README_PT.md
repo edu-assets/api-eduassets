@@ -6,7 +6,7 @@
 
 [README em inglês](README.md) · [Frontend](frontend.md) · [Backend](backend.md) · [Repositório de documentação](https://github.com/edu-assets/docs-eduassets) · [Runbook de segurança e recuperação](deploy/SEGURANCA-E-OPERACOES.md)
 
-> **Status: Versão oficial 2.0.0.** Criei o eduAssets para controlar o inventário e o empréstimo de equipamentos escolares. Separei frontend, backend, documentação e site em repositórios próprios. Neste README apresento o projeto como um todo; mantenho os guias detalhados e o histórico de versões no repositório central de documentação.
+> **Status: Versão oficial 2.1.0.** Criei o eduAssets para controlar o inventário e o empréstimo de equipamentos escolares. Separei frontend, backend, documentação e site em repositórios próprios. Neste README apresento o projeto como um todo; mantenho os guias detalhados e o histórico de versões no repositório central de documentação.
 
 ## Visão geral
 
