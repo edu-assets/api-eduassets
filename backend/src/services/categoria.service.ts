@@ -1,5 +1,6 @@
 import { AppError } from '../errors/AppError.js';
 import { prisma, runTransaction } from '../lib/prisma.js';
+import { lerDaMemoria } from '../lib/leituras.js';
 import { writeAuditLog } from '../lib/auditLog.js';
 import { autoriaCategoriaInclude } from '../lib/authorship.js';
 import { normalizarNome } from './equipamento.service.js';
@@ -7,18 +8,18 @@ import type { Prisma } from '@prisma/client';
 import type { CategoriaUpdateInput } from '../schemas/categoria.schema.js';
 
 export async function listarCategorias() {
-  return prisma.categoria.findMany({
+  return lerDaMemoria('categorias', () => prisma.categoria.findMany({
     include: autoriaCategoriaInclude,
     orderBy: { nome: 'asc' },
-  });
+  }));
 }
 
 /** Guest Mode list: only id and nome (no authorship). */
 export async function listarCategoriasPublicas() {
-  return prisma.categoria.findMany({
+  return lerDaMemoria('categorias:publicas', () => prisma.categoria.findMany({
     select: { id: true, nome: true, ativo: true },
     orderBy: { nome: 'asc' },
-  });
+  }));
 }
 
 /** The unique index is case-sensitive; "notebook" and "Notebook " are the same category for people. */

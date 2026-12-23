@@ -1,5 +1,6 @@
 import type { Prisma, StatusEmprestimo } from '@prisma/client';
 import { prisma, runTransaction } from '../lib/prisma.js';
+import { lerDaMemoria } from '../lib/leituras.js';
 import { AppError } from '../errors/AppError.js';
 import { itensAuditoria, writeAuditLog } from '../lib/auditLog.js';
 import { autoriaEmprestimoInclude } from '../lib/authorship.js';
@@ -282,6 +283,12 @@ async function prepararPagina({ filtros, limit, cursor }: ConsultaPaginaEmpresti
   return { where: combinarCondicoes(condicoes), take: limit + 1, orderBy: ORDEM_HISTORICO_EMPRESTIMOS };
 }
 
+/** Kept in memory: what every tab reloads. Searches, date ranges and later pages are personal and go to the database. */
+function comMemoria<T>(nome: string, { filtros, limit, cursor }: Partial<ConsultaPaginaEmprestimos>, carregar: () => Promise<T>): Promise<T> {
+  if (cursor !== undefined || filtros?.q || filtros?.de || filtros?.ate) return carregar();
+  return lerDaMemoria(`${nome}:${filtros?.status ?? ''}:${limit ?? ''}`, carregar);
+}
+
 function fecharPagina<T extends { id: number }>(registros: T[], limit: number) {
   const items = registros.slice(0, limit);
   return { items, nextCursor: registros.length > limit ? items.at(-1)?.id ?? null : null };
@@ -292,24 +299,31 @@ function fecharPagina<T extends { id: number }>(registros: T[], limit: number) {
  * exactly the pre-1.5 one; with filters (e.g. status=ABERTO for Devoluções) only the matching loans are returned.
  */
 export async function listarEmprestimos(filtros: FiltrosEmprestimo = {}) {
-  return prisma.emprestimo.findMany({
+  const carregar = () => prisma.emprestimo.findMany({
     where: combinarCondicoes(condicoesFiltroEmprestimos(filtros)),
     include: emprestimoAutenticadoInclude,
     orderBy: { createdAt: 'desc' },
   });
+  // The other statuses are the whole history: too large to keep.
+  return filtros.status === 'ATIVO' ? comMemoria('emprestimos', { filtros }, carregar) : carregar();
 }
 
 /** Authenticated history page (with authorship). */
 export async function listarPaginaEmprestimos(consulta: ConsultaPaginaEmprestimos) {
-  const pagina = await prepararPagina(consulta);
-  return fecharPagina(await prisma.emprestimo.findMany({ ...pagina, include: emprestimoAutenticadoInclude }), consulta.limit);
+  return comMemoria('emprestimos:pagina', consulta, async () => {
+    const pagina = await prepararPagina(consulta);
+    return fecharPagina(await prisma.emprestimo.findMany({ ...pagina, include: emprestimoAutenticadoInclude }), consulta.limit);
+  });
 }
 
 /** Guest page: never loads authorship; the caller maps items through publicLoan and must not pass `q`. */
 export async function listarPaginaPublicaEmprestimos(consulta: ConsultaPaginaEmprestimos) {
   // Defence in depth: the text search matches personal names, so it never runs for guests.
-  const pagina = await prepararPagina({ ...consulta, filtros: { ...consulta.filtros, q: undefined } });
-  return fecharPagina(await prisma.emprestimo.findMany({ ...pagina, include: emprestimoPublicoInclude }), consulta.limit);
+  const semBusca = { ...consulta, filtros: { ...consulta.filtros, q: undefined } };
+  return comMemoria('emprestimos:publicos', semBusca, async () => {
+    const pagina = await prepararPagina(semBusca);
+    return fecharPagina(await prisma.emprestimo.findMany({ ...pagina, include: emprestimoPublicoInclude }), consulta.limit);
+  });
 }
 
 /** Shape returned by create and pickup confirmation. */

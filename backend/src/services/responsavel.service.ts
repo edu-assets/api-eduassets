@@ -1,17 +1,18 @@
 import { AppError } from '../errors/AppError.js';
 import type { ResponsavelUpdateSchemaInput } from '../schemas/responsavel.schema.js';
 import { prisma, runTransaction, type TransactionClient } from '../lib/prisma.js';
+import { lerDaMemoria } from '../lib/leituras.js';
 import { writeAuditLog } from '../lib/auditLog.js';
 import { autoriaResponsavelInclude } from '../lib/authorship.js';
 import { normalizarNome } from './equipamento.service.js';
 
 /** Active responsible people only; `incluirInativos` (admins only, enforced by the controller) lists everyone. */
 export async function listarResponsaveis(incluirInativos = false) {
-  return prisma.responsavel.findMany({
+  return lerDaMemoria(`responsaveis:${incluirInativos}`, () => prisma.responsavel.findMany({
     where: incluirInativos ? undefined : { ativo: true },
     include: autoriaResponsavelInclude,
     orderBy: { nome: 'asc' },
-  });
+  }));
 }
 
 /** One record per person: refuses a name that differs only by case or spaces (409 nome_duplicado). */

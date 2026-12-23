@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { NextFunction, Request, Response } from 'express';
+import { descartarLeituras } from './leituras.js';
 
 /**
  * In-memory change feed behind GET /sync/estado.
@@ -105,6 +106,8 @@ export function aoRegistrarMudancas(ouvinte: (entidades: ReadonlySet<string>) =>
 
 export function registrarMudancas(entidades: Iterable<string>): void {
   const conjunto = new Set(entidades);
+  // Before the clients are told, so their reload never gets the old lists.
+  descartarLeituras();
   feed.registrar(conjunto);
   for (const ouvinte of ouvintes) ouvinte(conjunto);
 }

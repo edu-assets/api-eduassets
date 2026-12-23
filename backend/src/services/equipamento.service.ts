@@ -1,4 +1,5 @@
 import { prisma, runTransaction } from '../lib/prisma.js';
+import { lerDaMemoria } from '../lib/leituras.js';
 import { writeAuditLog } from '../lib/auditLog.js';
 import { autoriaEquipamentoInclude } from '../lib/authorship.js';
 import { AppError } from '../errors/AppError.js';
@@ -18,18 +19,18 @@ export interface EquipamentoUpdateInput {
 }
 
 export async function listarEquipamentos() {
-  return prisma.equipamento.findMany({
+  return lerDaMemoria('equipamentos', () => prisma.equipamento.findMany({
     include: { categoria: true, ...autoriaEquipamentoInclude },
     orderBy: { categoria: { nome: 'asc' } },
-  });
+  }));
 }
 
 /** Guest Mode list: never loads authorship (projected by publicEquipment). */
 export async function listarEquipamentosPublicos() {
-  return prisma.equipamento.findMany({
+  return lerDaMemoria('equipamentos:publicos', () => prisma.equipamento.findMany({
     include: { categoria: true },
     orderBy: { categoria: { nome: 'asc' } },
-  });
+  }));
 }
 
 /** Names compare without case and repeated spaces: "Positivo  t2072d" is the same model as "Positivo T2072D". */

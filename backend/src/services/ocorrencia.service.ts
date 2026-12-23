@@ -1,4 +1,5 @@
 import { prisma, runTransaction } from '../lib/prisma.js';
+import { lerDaMemoria } from '../lib/leituras.js';
 import { writeAuditLog } from '../lib/auditLog.js';
 import { autoriaOcorrenciaInclude } from '../lib/authorship.js';
 import { AppError } from '../errors/AppError.js';
@@ -40,18 +41,18 @@ export interface OcorrenciaUpdateInput {
 }
 
 export async function listarOcorrencias() {
-  return prisma.ocorrencia.findMany({
+  return lerDaMemoria('ocorrencias', () => prisma.ocorrencia.findMany({
     include: ocorrenciaInclude,
     orderBy: { createdAt: 'desc' },
-  });
+  }));
 }
 
 /** Guest Mode list: never loads authorship. */
 export async function listarOcorrenciasPublicas() {
-  return prisma.ocorrencia.findMany({
+  return lerDaMemoria('ocorrencias:publicas', () => prisma.ocorrencia.findMany({
     include: ocorrenciaPublicaInclude,
     orderBy: { createdAt: 'desc' },
-  });
+  }));
 }
 
 /** A current or future schedule that no longer fits after an occurrence reduced the equipment's capacity. */

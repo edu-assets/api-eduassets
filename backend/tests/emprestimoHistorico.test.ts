@@ -4,6 +4,7 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import express from 'express';
+import { descartarLeituras } from '../src/lib/leituras.js';
 import { emprestimoListQuerySchema } from '../src/schemas/emprestimo.schema.js';
 
 process.env.NODE_ENV = 'test';
@@ -183,6 +184,7 @@ after(async () => {
 });
 
 beforeEach(() => {
+  descartarLeituras(); // the table below changes without going through the API
   findManyCalls = [];
   findUniqueCalls = [];
   // Ties on dataRetirada (ids 2/3/4 and 6/7) exercise the id tie-breaker; ids are deliberately not in date order.
