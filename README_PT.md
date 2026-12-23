@@ -1,16 +1,16 @@
 # eduAssets
 
 <div align="center">
-  <img src="assets/eduAssets_banner.webp" alt="eduAssets — inventário e empréstimos de equipamentos escolares" width="100%">
+  <img src="assets/eduAssets_banner.webp" alt="eduAssets: inventário e empréstimos de equipamentos escolares" width="100%">
 </div>
 
 [README em inglês](README.md) · [Frontend](frontend.md) · [Backend](backend.md) · [Repositório de documentação](https://github.com/edu-assets/docs-eduassets) · [Runbook de segurança e recuperação](deploy/SEGURANCA-E-OPERACOES.md)
 
-> **Status: Versão oficial 2.0.0.** O eduAssets é uma aplicação de inventário e empréstimo de equipamentos escolares. Frontend, backend, documentação e portfólio agora têm repositórios separados. Este README apresenta o projeto como um todo; os guias detalhados e o histórico de versões são mantidos no repositório central de documentação.
+> **Status: Versão oficial 2.0.0.** Criei o eduAssets para controlar o inventário e o empréstimo de equipamentos escolares. Separei frontend, backend, documentação e site em repositórios próprios. Neste README apresento o projeto como um todo; mantenho os guias detalhados e o histórico de versões no repositório central de documentação.
 
 ## Visão geral
 
-A aplicação oferece empréstimos e devoluções de equipamentos, consultas de estoque/histórico, ocorrências, CRUD administrativo, exportações e login RFID opcional. Os níveis de acesso incluem Convidado somente leitura, Editor e Administrador. O cliente atual usa React, TypeScript, Tailwind CSS e Vite.
+A aplicação oferece empréstimos e devoluções de equipamentos, consultas de estoque/histórico, ocorrências, CRUD administrativo, exportações e login RFID opcional. Os níveis de acesso incluem Convidado somente leitura, Editor e Administrador. Escrevi o cliente em React, TypeScript, Tailwind CSS e Vite.
 
 ## Mapa dos repositórios
 
@@ -37,7 +37,7 @@ Leitor/bridge RFID local opcional ── endpoints RFID restritos do backend
 
 A API é a fronteira de segurança. O app no navegador usa sessões exclusivamente por cookie (`HttpOnly`, `SameSite=Lax`, `Secure` em HTTPS de produção e prefixo `__Host-`) e nunca persiste JWT em `localStorage`; se não confirmar suporte à sessão por cookie, o login falha fechado. O cookie de sessão é a única credencial aceita (sem token Bearer). Entrar, recuperar a senha e toda alteração exigem `Origin` confiável. Sair encerra um aparelho ou todos, e as sessões de administrador e de professor terminam depois de um tempo sem uso. Respostas de Convidado usam allowlists minimizadas no servidor, e as permissões de escrita são aplicadas nas rotas do backend. O fluxo RFID opcional fica desabilitado ou bloqueado na implantação pública por padrão.
 
-A topologia acima corresponde ao desenho de implantação documentado; esta alteração de repositório não inspeciona, reinicia nem modifica a VM Oracle ou serviços hospedados.
+Essa é a topologia que uso em produção; registro como a configurei no [Guia de Hospedagem](https://github.com/edu-assets/docs-eduassets/blob/main/public/docs/Hospedagem.md).
 
 ## Desenvolvimento local do backend
 
@@ -68,9 +68,9 @@ npm run test:integration  # exige banco PostgreSQL isolado para testes
 
 ## Documentação e implantação
 
-Os guias bilíngues canônicos ficam em [`docs-eduassets`](https://github.com/edu-assets/docs-eduassets). O modal Sobre mantém seu catálogo e renderizador no repositório do app e pode carregar o Markdown central quando a origem pública estiver configurada; cópias incluídas no frontend permanecem como fallback até validar a leitura remota em produção. O [runbook de segurança e recuperação](deploy/SEGURANCA-E-OPERACOES.md) deste repositório cobre política de Administradores/RFID, restrição de origem, backups criptografados e o exercício local de restauração datado.
+Mantenho os guias bilíngues canônicos em [`docs-eduassets`](https://github.com/edu-assets/docs-eduassets). O modal Sobre tem o catálogo e o renderizador no repositório do app e carrega o Markdown central de um commit fixado; as cópias incluídas no frontend servem de fallback. O [runbook de segurança e recuperação](deploy/SEGURANCA-E-OPERACOES.md) deste repositório cobre política de Administradores/RFID, restrição de origem, backups criptografados e o exercício local de restauração datado.
 
-O GitHub Actions valida o código e os templates de implantação; não publica o frontend, não reinicia a API e não reinicia a VM. Alterações somente de documentação ou frontend não exigem reinicialização da VM Oracle. Releases do backend seguem o procedimento documentado de atualização da API e normalmente não exigem reboot completo da VM.
+Uso o GitHub Actions para validar o código e os templates de implantação; ele não publica o frontend, não reinicia a API e não reinicia a VM. Alterações somente de documentação ou frontend não exigem reinicialização da VM Oracle. Releases do backend seguem o procedimento documentado de atualização da API e normalmente não exigem reboot completo da VM.
 
 ## Licença
 

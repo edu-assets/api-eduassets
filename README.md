@@ -1,16 +1,16 @@
 # eduAssets
 
 <div align="center">
-  <img src="assets/eduAssets_banner.webp" alt="eduAssets — school equipment inventory and loans" width="100%">
+  <img src="assets/eduAssets_banner.webp" alt="eduAssets: school equipment inventory and loans" width="100%">
 </div>
 
 [Português](README_PT.md) · [Frontend](frontend.md) · [Backend](backend.md) · [Documentation repository](https://github.com/edu-assets/docs-eduassets) · [Security and recovery runbook](deploy/SECURITY-OPERATIONS.md)
 
-> **Status: Official version 2.0.0.** eduAssets is a school-equipment inventory and loan-management application. Its frontend, backend, documentation, and portfolio now have separate repositories. This README describes the project as a whole; the detailed guides and release history are maintained in the central documentation repository.
+> **Status: Official version 2.0.0.** I created eduAssets to manage school-equipment inventory and loans. I split the frontend, backend, documentation and site into their own repositories. In this README I describe the project as a whole; I keep the detailed guides and release history in the central documentation repository.
 
 ## Overview
 
-The application supports equipment loans and returns, stock/history views, equipment occurrences, administrative CRUD, exports, and optional RFID login. Access levels include read-only Guest, Editor, and Administrator. The current browser client uses React, TypeScript, Tailwind CSS and Vite.
+The application supports equipment loans and returns, stock/history views, equipment occurrences, administrative CRUD, exports, and optional RFID login. Access levels include read-only Guest, Editor, and Administrator. I wrote the browser client in React, TypeScript, Tailwind CSS and Vite.
 
 ## Repository map
 
@@ -37,7 +37,7 @@ Optional local RFID reader/bridge ── restricted backend RFID endpoints
 
 The API is the security boundary. The browser application uses cookie-only sessions (`HttpOnly`, `SameSite=Lax`, `Secure` over production HTTPS, with the `__Host-` prefix) and never persists JWTs in `localStorage`; failure to confirm cookie-session capability fails closed. The session cookie is the only credential accepted (no Bearer tokens). Sign-in, password recovery and every mutation require a trusted `Origin`. Signing out ends one device or all of them, and administrator and teacher sessions end after a period of inactivity. Guest responses use minimized server-side allowlists, and write permissions are enforced in backend routes. The optional RFID flow is disabled or blocked in the public deployment by default.
 
-The topology above reflects the documented deployment design; this repository change does not inspect, restart, or otherwise modify the Oracle VM or hosted services.
+This is the topology I run in production; I record how I set it up in the [Hosting Guide](https://github.com/edu-assets/docs-eduassets/blob/main/public/docs/Hosting.md).
 
 ## Local backend development
 
@@ -69,9 +69,9 @@ npm run test:integration  # requires an isolated PostgreSQL test database
 
 ## Documentation and deployment
 
-The canonical bilingual guides live in [`docs-eduassets`](https://github.com/edu-assets/docs-eduassets). The frontend About modal keeps its catalog and renderer in the app repository and can load the central Markdown when its public source is configured; bundled copies remain as a fallback until remote access is verified in production. This repository's [security and recovery runbook](deploy/SECURITY-OPERATIONS.md) covers the administrator/RFID policy, origin restrictions, encrypted backup, and the dated local restore drill.
+I keep the canonical bilingual guides in [`docs-eduassets`](https://github.com/edu-assets/docs-eduassets). The About modal has its catalog and renderer in the app repository and loads the central Markdown from a pinned commit; the bundled copies are a fallback. This repository's [security and recovery runbook](deploy/SECURITY-OPERATIONS.md) covers the administrator/RFID policy, origin restrictions, encrypted backup, and the dated local restore drill.
 
-GitHub Actions validates code and deployment templates; it does not deploy the frontend, restart the API, or reboot the VM. Ordinary documentation or frontend-only changes do not require an Oracle VM restart. Backend releases use the documented API deployment procedure and do not normally require a full VM reboot.
+I use GitHub Actions to validate code and deployment templates; it does not deploy the frontend, restart the API, or reboot the VM. Ordinary documentation or frontend-only changes do not require an Oracle VM restart. Backend releases use the documented API deployment procedure and do not normally require a full VM reboot.
 
 ## License
 
