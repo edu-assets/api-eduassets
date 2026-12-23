@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 25
     services:
       postgres:
-        image: postgres:16
+        image: postgres:18
         env:
           POSTGRES_DB: eduassets_test
           POSTGRES_USER: eduassets_test
@@ -102,7 +102,7 @@ jobs:
     timeout-minutes: 25
     services:
       postgres:
-        image: postgres:16
+        image: postgres:18
         env:
           POSTGRES_DB: eduassets_test
           POSTGRES_USER: eduassets_test
@@ -172,6 +172,11 @@ jobs:
               exit 1
             fi
             if curl --fail --silent http://127.0.0.1:3000/ready >/dev/null; then
+              # The same command as docker-compose.production.yml, without waiting for its 30 s interval.
+              docker inspect -f '{{json .Config.Healthcheck.Test}}' "$container" | python3 -c 'import json,subprocess,sys; subprocess.run(["docker","exec",sys.argv[1],*json.load(sys.stdin)[1:]],check=True)' "$container"
+              docker exec "$container" sh -c 'test ! -e /app/src && test ! -e /app/node_modules/typescript'
+              docker images eduassets-backend:ci --format 'runtime image: {{.Size}}'
+              docker stats --no-stream --format 'memory at rest: {{.MemUsage}}' "$container"
               docker stop --time 15 "$container" >/dev/null
               exit_code=$(docker inspect -f '{{.State.ExitCode}}' "$container")
               if [ "$exit_code" != 0 ]; then

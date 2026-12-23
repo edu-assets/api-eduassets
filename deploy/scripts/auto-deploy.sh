@@ -105,17 +105,20 @@ print(state)' "$REQUIRED_CHECKS")" || { log 'could not read CI status from GitHu
     return 1
   }
 
+  # A registry or network hiccup must not mark a good commit as failed: one more try after a pause.
+  build() { compose build --pull "$@" || { log 'build failed; trying once more in 60 s'; sleep 60; compose build --pull "$@"; }; }
+
   if [[ "$head" != "$target" ]]; then git_repo merge --ff-only --quiet "$target" || abort 'fast-forward failed'; fi
   export EDUASSETS_IMAGE_TAG="$tag"
   compose config --quiet || abort 'compose configuration is invalid'
   if [[ -n "$migrations" ]]; then
-    compose build --pull api migrate || abort 'image build failed'
+    build api migrate || abort 'image build failed'
     log 'release adds migrations: taking an encrypted backup first'
     as_repo_user env EDUASSETS_BACKUP_ENV=/etc/eduassets/backup.env "$BACKUP_SCRIPT" || abort 'pre-migration backup failed'
     compose --profile release run --rm --no-deps migrate \
       || abort 'migration failed (check _prisma_migrations before retrying)'
   else
-    compose build --pull api || abort 'image build failed'
+    build api || abort 'image build failed'
   fi
 
   compose up -d --no-build --force-recreate api || log 'compose up reported an error'
