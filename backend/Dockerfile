@@ -20,7 +20,10 @@ ENV NODE_ENV=production
 CMD ["npm", "run", "migrate:deploy"]
 
 FROM build AS producao
-RUN npm prune --omit=dev
+# optional too: the Prisma CLI, its engines and TypeScript are optional peers of @prisma/client and would stay (150 MB).
+# The API uses the native PostgreSQL engine, so the WebAssembly ones for every other database go as well.
+RUN npm prune --omit=dev --omit=optional \
+  && rm -f node_modules/@prisma/client/runtime/query_engine_bg.* node_modules/@prisma/client/runtime/query_compiler_bg.*
 
 # Runtime image contains only production dependencies and compiled application code: it starts from the clean base,
 # so the sources, the build tools and the npm cache never reach the 1 GB VM's disk as image layers.

@@ -34,11 +34,12 @@ function shutdown(signal: string, codigo = 0): void {
   server.closeIdleConnections();
   setTimeout(() => process.exit(1), 10_000).unref();
 }
-// The process state is unknown after one of these: log it (redacted, as JSON), finish what is running and let Docker
-// start a clean process.
+// The process state is unknown after one of these: log it, finish what is running and let Docker start a clean process.
+// Only the error name and the call sites: messages may carry query or credential data (see errorHandler.ts).
 for (const evento of ['uncaughtException', 'unhandledRejection'] as const) {
   process.once(evento, (error: unknown) => {
-    logger.error('Erro não tratado.', { error: error instanceof Error ? error.stack : String(error) });
+    const onde = error instanceof Error ? error.stack?.split('\n').filter((linha) => /^\s+at /.test(linha)).slice(0, 5) : undefined;
+    logger.error('Erro não tratado.', { evento, errorName: error instanceof Error ? error.name : 'UnknownError', onde });
     shutdown(evento, 1);
   });
 }

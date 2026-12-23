@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, before, describe, it } from 'node:test';
 import { categoriaUpdateSchema, responsavelUpdateSchema } from '../src/schemas/index.js';
 import { AppError } from '../src/errors/AppError.js';
+import { descartarLeituras } from '../src/lib/leituras.js';
 
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET ??= 'synthetic-catalog-test-secret-0123456789abcdef';
@@ -165,6 +166,7 @@ describe('atualizarResponsavel', () => {
 describe('GET /responsaveis filtering', () => {
   async function listar(nivelAcesso: 'ADMINISTRADOR' | 'EDITOR', query: Record<string, string>) {
     let args: Any;
+    descartarLeituras(); // each case replaces the table underneath
     substituir(m.prisma, 'responsavel', { findMany: async (a: Any) => { args = a; return []; } });
     await m.ctrl.listar({ query, user: { sub: 1, nivelAcesso } } as Any, { json() {} } as Any);
     return args;
