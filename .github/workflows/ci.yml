@@ -154,7 +154,7 @@ jobs:
 
           docker run -d --name "$container" --network host --read-only \
             --tmpfs /tmp:rw,noexec,nosuid,size=64m \
-            --cap-drop ALL --security-opt no-new-privileges --init \
+            --cap-drop ALL --security-opt no-new-privileges --init --memory 384m --memory-swap 384m \
             -e NODE_ENV=production \
             -e HOST=0.0.0.0 \
             -e PORT=3000 \
