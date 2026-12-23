@@ -219,6 +219,15 @@ describe('resolverAgendamentoExpirado', () => {
     assert.equal(out.dataRetirada.toISOString(), retirada);
     assert.ok(t.tem('equipamento.updateMany'));
   });
+  it('RETIRADO after the window ended drops the old forecast, which would be before the pickup', async () => {
+    criarTx({
+      'emprestimo.findUnique': expirado, 'equipamento.updateMany': () => ({ count: 1 }), 'emprestimo.update': (a: Any) => ({ id: 9, ...a.data }),
+    });
+    const resolver = (h: number): Promise<Any> => m.emprestimos.resolverAgendamentoExpirado(9,
+      { resolucao: 'RETIRADO', nota: 'Levou depois.', dataRetirada: hora(h).toISOString() }, ACTOR);
+    assert.equal((await resolver(-0.5)).dataPrevistaDevolucao, null);
+    assert.equal('dataPrevistaDevolucao' in await resolver(-2), false);
+  });
   it('400 when the pickup time is in the future or long before the start', async () => {
     criarTx({ 'emprestimo.findUnique': expirado });
     await rejeitaCom(m.emprestimos.resolverAgendamentoExpirado(9, { resolucao: 'RETIRADO', nota: 'Levou.....', dataRetirada: hora(1).toISOString() }, ACTOR),

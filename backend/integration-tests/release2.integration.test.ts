@@ -303,6 +303,19 @@ test('schedule edit checks availability against the other reservations', async (
   assert.equal(primeira.status, 201);
 });
 
+test('expired schedule: units that left after the reserved window still open a loan', async () => {
+  const eq = await novoEquipamento(3);
+  const inicio = new Date(Date.now() - 3 * H);
+  const { id } = await prisma.emprestimo.create({ data: {
+    solicitanteNome: 'Aluno Sintético', responsavelId, status: 'AGENDADO', dataRetirada: inicio, dataAgendada: inicio,
+    dataPrevistaDevolucao: new Date(Date.now() - 2 * H), itens: { create: { equipamentoId: eq.id, quantidade: 2 } } } });
+  const resolvido = await api('PATCH', `/emprestimos/${id}/resolver-expirado`,
+    { resolucao: 'RETIRADO', nota: 'Levou depois do horário.', dataRetirada: daqui(-H) }, admin);
+  assert.equal(resolvido.status, 200, JSON.stringify(resolvido.body));
+  assert.deepEqual([resolvido.body.status, resolvido.body.dataPrevistaDevolucao], ['ABERTO', null]);
+  assert.equal((await estoque(eq.id)).quantidadeDisponivel, 1);
+});
+
 test('teacher limits: units per model, same school day and number of reservations', async (t) => {
   const eq = await novoEquipamento(200);
   const capacidades = await api('GET', '/auth/session-capabilities');

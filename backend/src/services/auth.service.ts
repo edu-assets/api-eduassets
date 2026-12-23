@@ -120,6 +120,8 @@ export async function alterarSenha(usuarioId: number, senhaAtual: string, novaSe
       data: { passwordHash: novoHash, sessionVersion: { increment: 1 } },
       select: { id: true, nivelAcesso: true, sessionVersion: true },
     });
+    // A recovery link already sent must not undo the password just chosen.
+    await tx.passwordResetToken.deleteMany({ where: { usuarioId: usuario.id } });
     await tx.pushSubscription.deleteMany({ where: { usuarioId: usuario.id } });
     await writeAuditLog(tx, usuario.id, 'PASSWORD_CHANGE', 'Usuario', usuario.id, ['passwordHash', 'sessionVersion']);
     return changed;

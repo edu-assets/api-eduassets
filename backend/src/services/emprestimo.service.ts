@@ -1047,7 +1047,11 @@ export async function resolverAgendamentoExpirado(id: number, dados: ResolverExp
     }
     const aberto = await tx.emprestimo.update({
       where: { id },
-      data: { status: 'ABERTO', dataRetirada: retirada, notaResolucao: dados.nota, atualizadoPorId: actorId, atualizadoEm: agora },
+      data: {
+        status: 'ABERTO', dataRetirada: retirada, notaResolucao: dados.nota, atualizadoPorId: actorId, atualizadoEm: agora,
+        // Picked up after the reserved window: the old forecast is before the pickup and means nothing any more.
+        ...(retirada.getTime() >= fim ? { dataPrevistaDevolucao: null } : {}),
+      },
       include: emprestimoCriadoInclude,
     });
     await writeAuditLog(tx, actorId, 'CONFIRM', 'Emprestimo', id, ['status', 'dataRetirada', 'notaResolucao'],
