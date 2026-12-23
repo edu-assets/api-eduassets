@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import bcrypt from 'bcrypt';
@@ -301,6 +302,21 @@ test('schedule edit checks availability against the other reservations', async (
   assert.equal(movida.status, 200);
   assert.equal((await estoque(eq.id)).quantidadeDisponivel, 10, 'a schedule never moves the shelf');
   assert.equal(primeira.status, 201);
+});
+
+test('a loan sent again after a lost answer is registered once', async () => {
+  const eq = await novoEquipamento(5);
+  const chaveEnvio = randomUUID();
+  const [primeiro, junto] = await Promise.all([emprestar(eq.id, 2, { chaveEnvio }), emprestar(eq.id, 2, { chaveEnvio })]);
+  const depois = await emprestar(eq.id, 2, { chaveEnvio });
+  assert.deepEqual([primeiro.status, junto.status, depois.status], [201, 201, 201]);
+  assert.deepEqual([junto.body.id, depois.body.id], [primeiro.body.id, primeiro.body.id]);
+  assert.equal((await estoque(eq.id)).quantidadeDisponivel, 3);
+  // Another account with the same key, or a refused attempt, is not answered from memory.
+  assert.notEqual((await emprestar(eq.id, 1, { chaveEnvio }, editor)).body.id, primeiro.body.id);
+  const recusada = randomUUID();
+  assert.equal((await emprestar(eq.id, 5, { chaveEnvio: recusada })).status, 400);
+  assert.equal((await emprestar(eq.id, 1, { chaveEnvio: recusada })).status, 201);
 });
 
 test('expired schedule: units that left after the reserved window still open a loan', async () => {

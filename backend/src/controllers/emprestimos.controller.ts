@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { criarLeituras } from '../lib/leituras.js';
 import { publicLoan } from '../lib/publicDto.js';
 import * as emprestimosService from '../services/emprestimo.service.js';
 import { dispararNotificacao } from '../services/notificacao.service.js';
@@ -47,8 +48,21 @@ function ator(req: Request): emprestimosService.AtorEmprestimo {
   return { id: req.user!.sub, nivelAcesso: req.user!.nivelAcesso, professor: responsavelDoProfessor(req.user) !== null };
 }
 
+/**
+ * Answers already given, by attempt. When the network drops the answer the person sends again, and gets the loan that
+ * was registered instead of a second one. Refused attempts are not kept.
+ * shortcut: in memory, so a restart between the two sends forgets it; a table if the API ever has more than one process.
+ */
+const envios = criarLeituras(10 * 60_000, 200);
+
 export async function criar(req: Request, res: Response): Promise<void> {
-  const criado = await emprestimosService.criarEmprestimo(req.body, ator(req));
+  const { chaveEnvio, ...dados } = req.body;
+  const registrar = () => registrarEmprestimo(req, dados);
+  res.status(201).json(await (chaveEnvio ? envios.ler(`${req.user!.sub}:${chaveEnvio}`, registrar) : registrar()));
+}
+
+async function registrarEmprestimo(req: Request, dados: emprestimosService.EmprestimoCreateInput) {
+  const criado = await emprestimosService.criarEmprestimo(dados, ator(req));
   // Post-commit and fire-and-forget: push delivery can never delay or fail the request.
   dispararNotificacao({
     tipo: criado.status === 'AGENDADO' ? 'AGENDAMENTO_CRIADO' : 'EMPRESTIMO_CRIADO',
@@ -57,7 +71,7 @@ export async function criar(req: Request, res: Response): Promise<void> {
     solicitanteNome: criado.solicitanteNome,
     itens: criado.itens.map((item) => ({ equipamentoId: item.equipamentoId, quantidade: item.quantidade })),
   });
-  res.status(201).json(criado);
+  return criado;
 }
 
 export async function atualizarItens(req: Request, res: Response): Promise<void> {

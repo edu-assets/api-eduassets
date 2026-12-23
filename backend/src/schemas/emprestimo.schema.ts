@@ -15,6 +15,8 @@ export const emprestimoCreateSchema = z.object({
   dataPrevistaDevolucao: z.string().max(40).datetime({ offset: true }).nullish().transform((v) => v ?? undefined),
   observacao: z.string().max(2000).optional(),
   itens: z.array(itemEmprestimoSchema).min(1, 'É necessário informar ao menos um item.').max(100, 'O empréstimo pode conter no máximo 100 itens.'),
+  /** Same value when the app repeats a request that got no answer: the loan is registered only once. */
+  chaveEnvio: z.uuid().optional(),
 });
 
 /** PATCH /emprestimos/:id/prazo ("Estender"): the new expected return of an open loan. */
