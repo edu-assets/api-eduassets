@@ -42,7 +42,7 @@ async function disparar(path: string, quantidade: number): Promise<number[]> {
 
 // One process and one in-memory limiter store per file: the steps below depend on each other and run in order.
 describe('rate limiting of GET /sync/estado', () => {
-  it('the dedicated limiter allows 900 requests per IP and then answers 429 with the standard error', async () => {
+  it('the dedicated limiter allows 900 requests per visitor address and then answers 429 with the standard error', async () => {
     // Unauthenticated requests are enough: the limiter runs before authentication.
     const status = await disparar('/sync/estado', 900);
     assert.ok(status.every((s) => s === 401), 'first 900 requests reach the route (401 without a token)');
@@ -57,6 +57,13 @@ describe('rate limiting of GET /sync/estado', () => {
     const status = await disparar('/outra', 1200);
     assert.ok(status.every((s) => s === 200), 'the full global quota (1200) is still available after sync polling');
     assert.equal((await fetch(`${baseUrl}/outra`)).status, 429);
+  });
+
+  it('people with a session keep their own quota when their address has used it up', async () => {
+    const { signToken } = await import('../src/lib/jwt.js');
+    const comCookie = (token: string) => fetch(`${baseUrl}/outra`, { headers: { cookie: `eduassets_session=${token}` } }).then((r) => r.status);
+    assert.equal(await comCookie(signToken({ sub: 1, nivelAcesso: 'EDITOR' })), 200);
+    assert.equal(await comCookie('inventado'), 429, 'a forged cookie does not buy a new quota');
   });
 
   it('other methods and unmatched /sync paths are subject to the global limiter', async () => {

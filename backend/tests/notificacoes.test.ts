@@ -12,6 +12,7 @@ import {
   notificarEvento, notificarLembrete,
   enviarTeste,
   dispararNotificacao,
+  setEsperaReenvioForTests,
   setNotificacaoRepositoryForTests,
   type InscricaoDestino,
   type NotificacaoRepository,
@@ -25,6 +26,7 @@ import {
 } from '../src/lib/webPush.js';
 import { sessionCapabilities } from '../src/controllers/auth.controller.js';
 
+setEsperaReenvioForTests(1);
 const P256DH = 'B'.repeat(87);
 const AUTH = 'a'.repeat(22);
 const FCM = 'https://fcm.googleapis.com/fcm/send/abc123:APA91bExample-token_x';
@@ -350,6 +352,18 @@ describe('notificarEvento delivery', () => {
     await notificarEvento(evento);
     assert.deepEqual(banco.apagadas.sort(), [2, 3]);
     assert.deepEqual(banco.sucessos, [4]);
+  });
+
+  it('tries once more when the push service fails for a moment', async () => {
+    banco.inscricoes.push(inscricao(2, 2));
+    let tentativas = 0;
+    comportamento = async () => {
+      tentativas += 1;
+      if (tentativas === 1) throw Object.assign(new Error('busy'), { statusCode: 503 });
+    };
+    await notificarEvento(evento);
+    assert.equal(tentativas, 2);
+    assert.deepEqual(banco.sucessos, [2]);
   });
 
   it('does not throw nor delete on generic errors, and never logs endpoint or payload', async () => {

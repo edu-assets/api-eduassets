@@ -65,14 +65,21 @@ function limiteRetroativo(ator: AtorEmprestimo): number {
   return ator.nivelAcesso === 'ADMINISTRADOR' ? Number.POSITIVE_INFINITY : RETROATIVO_EDITOR_MS;
 }
 
-/** A teacher's reservation stays inside one school day and one class worth of each model. */
-export function validarReservaDoProfessor(janela: Janela, quantidades: ReadonlyMap<number, number>): void {
-  if (janela.fim > fimDoDiaEscolar(janela.inicio)) throw new AppError(400, 'backend.emprestimos.reserva_mesmo_dia');
-  for (const quantidade of quantidades.values()) {
-    if (quantidade > LIMITES_PROFESSOR.unidadesPorModelo) {
+/**
+ * A teacher takes at most one class worth of each model, now or in a reservation. `atuais`: quantities already on the
+ * loan being edited, which may stay above the limit but not grow.
+ */
+export function validarUnidadesDoProfessor(quantidades: ReadonlyMap<number, number>, atuais?: ReadonlyMap<number, number>): void {
+  for (const [equipamentoId, quantidade] of quantidades) {
+    if (quantidade > Math.max(LIMITES_PROFESSOR.unidadesPorModelo, atuais?.get(equipamentoId) ?? 0)) {
       throw new AppError(400, 'backend.emprestimos.limite_unidades', { limite: LIMITES_PROFESSOR.unidadesPorModelo });
     }
   }
+}
+
+/** A teacher's reservation stays inside one school day. */
+export function validarDiaDaReserva(janela: Janela): void {
+  if (janela.fim > fimDoDiaEscolar(janela.inicio)) throw new AppError(400, 'backend.emprestimos.reserva_mesmo_dia');
 }
 
 /**
@@ -342,7 +349,7 @@ async function exigirEquipamentosAtivos(tx: Prisma.TransactionClient, equipament
   if (inativos > 0) throw new AppError(409, 'backend.emprestimos.equipamento_inativo');
 }
 
-/** A teacher's immediate loan must be due by the end of the school day; see also validarReservaDoProfessor. */
+/** A teacher's immediate loan must be due by the end of the school day; see also validarUnidadesDoProfessor. */
 export async function criarEmprestimo(dados: EmprestimoCreateInput, ator: AtorEmprestimo) {
   const actorId = ator.id;
   const { solicitanteNome, responsavelId, dataRetirada, dataPrevistaDevolucao, observacao, itens } = dados;
@@ -352,7 +359,8 @@ export async function criarEmprestimo(dados: EmprestimoCreateInput, ator: AtorEm
     throw new AppError(400, 'backend.emprestimos.data_retirada_muito_antiga');
   }
   const reservaDeProfessor = ator.professor && plano.agendado;
-  if (reservaDeProfessor) validarReservaDoProfessor(plano.janela, agruparQuantidades(itens));
+  if (reservaDeProfessor) validarDiaDaReserva(plano.janela);
+  if (ator.professor) validarUnidadesDoProfessor(agruparQuantidades(itens));
 
   return runTransaction(async (tx) => {
     // New loans may not name an inactive responsible person; a missing one is still caught by the foreign key.
@@ -407,7 +415,7 @@ export async function criarEmprestimo(dados: EmprestimoCreateInput, ator: AtorEm
  * PATCH /emprestimos/:id: replaces the items of an open loan. After the correction window an EDITOR may only add or
  * keep: taking units off the record without a return would hide equipment that did not come back.
  */
-export async function atualizarItensEmprestimo(id: number, itens: ItemEmprestimoInput[], ator: Pick<AtorEmprestimo, 'id' | 'nivelAcesso'>) {
+export async function atualizarItensEmprestimo(id: number, itens: ItemEmprestimoInput[], ator: AtorEmprestimo) {
   const actorId = ator.id;
   return runTransaction(async (tx) => {
     await tx.$queryRaw<Array<{ id: number }>>`SELECT id FROM "Emprestimo" WHERE id = ${id} FOR UPDATE`;
@@ -434,6 +442,7 @@ export async function atualizarItensEmprestimo(id: number, itens: ItemEmprestimo
       }
     }
     const antes = agruparQuantidades(itensAntigos);
+    if (ator.professor) validarUnidadesDoProfessor(pedidos, antes);
     if ([...antes].some(([equipamentoId, quantidade]) => (pedidos.get(equipamentoId) ?? 0) < quantidade)
       && !dentroDaJanelaDeCorrecao(emprestimoAtual, ator)) {
       throw new AppError(403, 'backend.emprestimos.reducao_fora_do_prazo');
@@ -631,7 +640,10 @@ export async function alterarAgendamento(id: number, dados: AgendamentoInput, at
     }
     const janela = { inicio, fim };
     const quantidades = agruparQuantidades(dados.itens);
-    if (ator.professor) validarReservaDoProfessor(janela, quantidades);
+    if (ator.professor) {
+      validarDiaDaReserva(janela);
+      validarUnidadesDoProfessor(quantidades);
+    }
 
     await bloquearEquipamentos(tx, quantidades.keys());
     const jaReservados = new Set(atual.itens.map((item) => item.equipamentoId));

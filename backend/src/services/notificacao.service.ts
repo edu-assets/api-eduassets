@@ -252,6 +252,19 @@ function statusDoErro(error: unknown): number | undefined {
   return undefined;
 }
 
+let esperaReenvioMs = 3_000;
+
+/** Test hook: shortens the wait before the second try. */
+export function setEsperaReenvioForTests(ms: number): void {
+  esperaReenvioMs = ms;
+}
+
+/** Network error, busy or failing push service: worth one more try. A repeated notification replaces itself (tag). */
+function falhaPassageira(error: unknown): boolean {
+  const status = statusDoErro(error);
+  return status === undefined || status === 429 || status >= 500;
+}
+
 async function enviarUma(inscricao: InscricaoDestino, payload: string): Promise<void> {
   try {
     // Defense in depth against rows that predate or bypass request validation.
@@ -260,7 +273,13 @@ async function enviarUma(inscricao: InscricaoDestino, payload: string): Promise<
       logger.warn('Inscrição push com endpoint não permitido removida.', { inscricaoId: inscricao.id });
       return;
     }
-    await enviar(inscricao, payload);
+    try {
+      await enviar(inscricao, payload);
+    } catch (error) {
+      if (!falhaPassageira(error)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, esperaReenvioMs));
+      await enviar(inscricao, payload);
+    }
     await repository.marcarSucesso(inscricao.id, new Date());
   } catch (error) {
     const status = statusDoErro(error);

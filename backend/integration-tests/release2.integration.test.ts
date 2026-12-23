@@ -312,6 +312,9 @@ test('teacher limits: units per model, same school day and number of reservation
   assert.equal((await reservar(amanha, DIA)).body.erro, 'backend.emprestimos.reserva_mesmo_dia');
   for (let i = 0; i < LIMITES_PROFESSOR.reservasFuturas; i += 1) assert.equal((await reservar(amanha + i * DIA, H)).status, 201, `reservation ${i + 1}`);
   assert.equal((await reservar(amanha + 6 * DIA, H)).body.erro, 'backend.emprestimos.limite_reservas');
+  const agora = await api('POST', '/emprestimos', {
+    itens: [{ equipamentoId: eq.id, quantidade: LIMITES_PROFESSOR.unidadesPorModelo + 1 }], dataPrevistaDevolucao: daqui(60_000) }, professor);
+  assert.equal(agora.status, 400, 'the limit also holds for a loan taken right away');
   t.diagnostic('teacher limits verified');
 });
 

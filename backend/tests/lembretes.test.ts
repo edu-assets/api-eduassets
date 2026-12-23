@@ -72,6 +72,22 @@ describe('lembretes', () => {
     assert.deepEqual(comUso.enviados, ['RESUMO_TURNO']);
   });
 
+  it('a reminder that could not be sent is tried again, and does not hold the others', async () => {
+    let falhar = true;
+    const enviados: number[] = [];
+    const l = criarLembretes(async () => [emprestimo({ id: 5 }), emprestimo({ id: 6 })], async (push) => {
+      if (push.tipo === 'RESUMO_TURNO') return;
+      if (falhar && push.emprestimoId === 5) throw new Error('sem banco');
+      enviados.push(push.emprestimoId);
+    });
+    await assert.rejects(l.verificar(DEVOLVER));
+    assert.deepEqual(enviados, [6]);
+    falhar = false;
+    await l.verificar(DEVOLVER + MIN / 2);
+    await l.verificar(DEVOLVER + MIN);
+    assert.deepEqual(enviados, [6, 5]);
+  });
+
   it('tries the read again after a failure', async () => {
     let falhar = true;
     const l = criarLembretes(async () => { if (falhar) throw new Error('sem banco'); return []; }, async () => undefined);

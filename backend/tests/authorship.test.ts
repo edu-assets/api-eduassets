@@ -227,7 +227,7 @@ describe('services write the author inside the audited transaction', () => {
       'equipamento.findMany': () => [{ ...equipamento, quantidadeDisponivel: 10 }],
     });
     const antes = Date.now();
-    await m.emprestimos.atualizarItensEmprestimo(12, [{ equipamentoId: 1, quantidade: 2 }], { id: ACTOR, nivelAcesso: 'ADMINISTRADOR' });
+    await m.emprestimos.atualizarItensEmprestimo(12, [{ equipamentoId: 1, quantidade: 2 }], { id: ACTOR, nivelAcesso: 'ADMINISTRADOR', professor: false });
     const update = t.uma('emprestimo.update');
     assert.equal(update.where.id, 12);
     assert.equal(update.data.atualizadoPorId, ACTOR);

@@ -28,6 +28,7 @@ import {
   reabrirEmprestimo,
   devolverEmprestimo,
   atualizarItensEmprestimo,
+  validarUnidadesDoProfessor,
   planejarRetirada,
   validarJanelaConfirmacao,
 } from '../src/services/emprestimo.service.js';
@@ -659,10 +660,19 @@ describe('partial return', () => {
     await assert.rejects(reabrirEmprestimo(9, admin, [{ equipamentoId: 2, quantidade: 1 }]), rejeita(400, 'backend.emprestimos.reabertura_excede_devolvido'));
   });
 
+  it('a teacher takes at most 40 of a model right away, and an edit cannot pass that either', async () => {
+    const professor = { id: 3, nivelAcesso: 'EDITOR', professor: true };
+    assert.doesNotThrow(() => validarUnidadesDoProfessor(new Map([[1, 40]])));
+    assert.throws(() => validarUnidadesDoProfessor(new Map([[1, 41]])), rejeita(400, 'backend.emprestimos.limite_unidades'));
+    assert.doesNotThrow(() => validarUnidadesDoProfessor(new Map([[1, 45]]), new Map([[1, 45]])), 'an older loan above the limit can still be kept');
+    criarTx({ 'emprestimo.findUnique': () => aberto(), 'itemEmprestimo.findMany': () => itens(0, 0) });
+    await assert.rejects(atualizarItensEmprestimo(9, [{ equipamentoId: 1, quantidade: 41 }], professor), rejeita(400, 'backend.emprestimos.limite_unidades'));
+  });
+
   it('an edit cannot drop an equipment below its returned units, and keeps them returned', async () => {
     criarTx({ 'emprestimo.findUnique': () => aberto(), 'itemEmprestimo.findMany': () => itens(27, 0) });
-    await assert.rejects(atualizarItensEmprestimo(9, [{ equipamentoId: 1, quantidade: 20 }, { equipamentoId: 2, quantidade: 4 }], { id: 3, nivelAcesso: 'ADMINISTRADOR' }), rejeita(409, 'backend.emprestimos.item_ja_devolvido'));
-    await assert.rejects(atualizarItensEmprestimo(9, [{ equipamentoId: 1, quantidade: 27 }], { id: 3, nivelAcesso: 'ADMINISTRADOR' }), rejeita(409, 'backend.emprestimos.nada_pendente'));
+    await assert.rejects(atualizarItensEmprestimo(9, [{ equipamentoId: 1, quantidade: 20 }, { equipamentoId: 2, quantidade: 4 }], { id: 3, nivelAcesso: 'ADMINISTRADOR', professor: false }), rejeita(409, 'backend.emprestimos.item_ja_devolvido'));
+    await assert.rejects(atualizarItensEmprestimo(9, [{ equipamentoId: 1, quantidade: 27 }], { id: 3, nivelAcesso: 'ADMINISTRADOR', professor: false }), rejeita(409, 'backend.emprestimos.nada_pendente'));
     const t = criarTx({
       'emprestimo.findUnique': () => aberto(),
       'itemEmprestimo.findMany': () => itens(27, 0),
@@ -672,7 +682,7 @@ describe('partial return', () => {
       ],
       'ocorrencia.findMany': () => [],
     });
-    await atualizarItensEmprestimo(9, [{ equipamentoId: 1, quantidade: 28 }, { equipamentoId: 2, quantidade: 3 }], { id: 3, nivelAcesso: 'ADMINISTRADOR' });
+    await atualizarItensEmprestimo(9, [{ equipamentoId: 1, quantidade: 28 }, { equipamentoId: 2, quantidade: 3 }], { id: 3, nivelAcesso: 'ADMINISTRADOR', professor: false });
     const [criados] = t.todas('itemEmprestimo.createMany');
     assert.deepEqual(criados.data.map((d: Any) => [d.equipamentoId, d.quantidade, d.quantidadeDevolvida]), [[1, 28, 27], [2, 3, 0]]);
     assert.deepEqual(incrementos(t), [[1, 1], [2, 4]], 'only the pending units go back before the new ones leave');

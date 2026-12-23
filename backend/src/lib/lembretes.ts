@@ -135,10 +135,18 @@ export function criarLembretes(
       const resumo = resumoDoTurno(agenda, agora);
       const devidos = [...lembretesDosEmprestimos(agenda), ...(resumo ? [resumo] : [])]
         .filter(({ chave, quando }) => quando <= agora && agora - quando < TOLERANCIA_MS && !enviados.has(chave));
+      let falha: unknown;
       for (const { chave, quando, push } of devidos) {
         enviados.set(chave, quando);
-        await enviar(push);
+        try {
+          await enviar(push);
+        } catch (error) {
+          // Nobody got it (the recipients could not be read): the next tick tries again, within TOLERANCIA_MS.
+          enviados.delete(chave);
+          falha = error;
+        }
       }
+      if (falha) throw falha;
     } finally {
       ocupado = false;
     }

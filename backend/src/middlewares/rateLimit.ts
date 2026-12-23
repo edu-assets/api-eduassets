@@ -1,21 +1,42 @@
 import { createHash } from 'node:crypto';
+import type { Request } from 'express';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
+import { verifyToken } from '../lib/jwt.js';
+import { getSessionCookieToken } from '../lib/sessionCookie.js';
+
+/**
+ * The whole school leaves through one address, so people with a session are counted by account; only visitors share
+ * the address quota. The signature is checked: an invented cookie does not buy a new quota.
+ */
+function contaOuEndereco(req: Request): string {
+  const token = getSessionCookieToken(req);
+  if (token) {
+    try {
+      return `user:${verifyToken(token).sub}`;
+    } catch {
+      // Expired or forged: counted by address.
+    }
+  }
+  return ipKeyGenerator(req.ip ?? '');
+}
 
 export const globalRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 1200,
+  keyGenerator: contaOuEndereco,
   standardHeaders: true,
   legacyHeaders: false,
   message: { erro: 'backend.seguranca.muitas_requisicoes' },
 });
 
 /**
- * GET /sync/estado polling: separate per-IP quota. Many devices sit behind one school NAT, each polling every 30 s
- * plus focus/push triggers; it has its own quota so it can't starve real operations.
+ * GET /sync/estado polling, every 30 s per tab plus focus/push triggers: its own quota, so it can't starve real
+ * operations.
  */
 export const syncRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 900,
+  keyGenerator: contaOuEndereco,
   standardHeaders: true,
   legacyHeaders: false,
   message: { erro: 'backend.seguranca.muitas_requisicoes' },

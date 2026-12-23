@@ -47,7 +47,11 @@ export function iniciarRetencao(): void {
       await limparSessoesVencidas();
       if (alterados > 0) logger.info('Nomes de empréstimos antigos apagados.', { alterados });
     } catch (error) {
-      logger.error('Falha ao apagar nomes de empréstimos antigos.', { error: error instanceof Error ? error.name : 'erro desconhecido' });
+      // The code (Prisma P#### or SQLSTATE) names the cause; messages may embed data and are never logged.
+      const { code, meta } = error as { code?: unknown; meta?: { code?: unknown } };
+      logger.error('Falha ao apagar nomes de empréstimos antigos.', {
+        error: error instanceof Error ? error.name : 'erro desconhecido', codigo: code ?? null, codigoBanco: meta?.code ?? null,
+      });
     }
   };
   void rodar();
