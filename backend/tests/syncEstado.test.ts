@@ -276,7 +276,7 @@ describe('GET /sync/estado', () => {
 
   it('a cursor from the old AuditLog-id scheme or from before this boot gets every entity (one full reload)', async () => {
     const body = await estado(1840);
-    assert.deepEqual(body.entidades, ['Categoria', 'Emprestimo', 'Equipamento', 'Ocorrencia', 'Responsavel']);
+    assert.deepEqual(body.entidades, ['Categoria', 'Emprestimo', 'Equipamento', 'GradeHoraria', 'Ocorrencia', 'Responsavel']);
   });
 
   it('a cursor ahead of this process (e.g. after a restart) gets every entity and a lower cursor, so the client reloads', async () => {
