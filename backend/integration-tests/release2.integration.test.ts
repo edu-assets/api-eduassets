@@ -382,7 +382,9 @@ test('timetable: only an administrator edits it, and it takes effect right away'
 
   // A teacher's reservation two hours before the end of the night shift.
   const eq = await novoEquipamento(5);
-  await prisma.emprestimo.deleteMany({ where: { responsavelId: professorResponsavelId, status: 'AGENDADO' } });
+  const doProfessor = { responsavelId: professorResponsavelId, status: 'AGENDADO' as const };
+  await prisma.itemEmprestimo.deleteMany({ where: { emprestimo: doProfessor } });
+  await prisma.emprestimo.deleteMany({ where: doProfessor });
   const noite = fimDoDiaEscolar(Date.now(), GRADE_PADRAO) + DIA;
   const reserva = () => api('POST', '/emprestimos', { itens: [{ equipamentoId: eq.id, quantidade: 1 }],
     dataRetirada: new Date(noite - 2 * H).toISOString(), dataPrevistaDevolucao: new Date(noite - H).toISOString() }, professor);
@@ -395,14 +397,14 @@ test('timetable: only an administrator edits it, and it takes effect right away'
   const aviso = await salvar({ turnos: semNoite });
   assert.equal(aviso.status, 409);
   assert.equal(aviso.body.erro, 'backend.grade.reservas_fora_da_grade');
-  assert.equal(aviso.body.reservas, 1);
+  assert.ok(aviso.body.reservas >= 1, 'other test files may have reservations too');
   try {
     const salva = await salvar({ turnos: semNoite, confirmar: true });
     assert.equal(salva.status, 200);
     assert.deepEqual(salva.body.turnos, semNoite);
     assert.equal(salva.body.atualizadoPor.nome, 'Synthetic admin');
     assert.deepEqual((await api('GET', '/auth/session-capabilities')).body.gradeHoraria.turnos, semNoite);
-    assert.equal(await prisma.emprestimo.count({ where: { responsavelId: professorResponsavelId, status: 'AGENDADO' } }), 1, 'no reservation is cancelled');
+    assert.equal(await prisma.emprestimo.count({ where: doProfessor }), 1, 'no reservation is cancelled');
     assert.equal((await reserva()).body.erro, 'backend.emprestimos.reserva_mesmo_dia');
     const auditoria = await api('GET', '/auditoria?entidade=GradeHoraria', undefined, admin);
     assert.equal(auditoria.body.itens[0].detalhes.depois.noite, null);
