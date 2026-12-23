@@ -926,7 +926,8 @@ test('teacher account: own name forced, own loans only, others masked, deadline 
   const semPrazo = await api('/emprestimos', json('POST', { itens: [{ equipamentoId: rows.equipmentId, quantidade: 1 }] }), teacher);
   assert.equal(semPrazo.body.erro, 'backend.emprestimos.devolucao_prevista_obrigatoria');
   const depoisDoDia = await api('/emprestimos', json('POST', {
-    dataPrevistaDevolucao: new Date(limite + 60_000).toISOString(), itens: [{ equipamentoId: rows.equipmentId, quantidade: 1 }],
+    // After the last lesson the limit is already past; the date must still be ahead of now.
+    dataPrevistaDevolucao: new Date(Math.max(limite, Date.now()) + 60_000).toISOString(), itens: [{ equipamentoId: rows.equipmentId, quantidade: 1 }],
   }), teacher);
   assert.equal(depoisDoDia.body.erro, 'backend.emprestimos.devolucao_prevista_alem_do_dia');
   if (limite - Date.now() > 10 * 60_000) {
