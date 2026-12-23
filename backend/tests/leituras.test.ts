@@ -1,3 +1,4 @@
+process.env.DATABASE_URL = "postgresql://ninguem:ninguem@127.0.0.1:9/nada"; // nothing listens there
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { criarLeituras, descartarLeituras, lerDaMemoria } from '../src/lib/leituras.js';
@@ -64,5 +65,18 @@ describe('lists kept in memory', () => {
     registrarMudancas(['Usuario']); // an account name appears in the authorship of every list
     assert.equal(await lerDaMemoria('teste', async () => 'depois'), 'depois');
     descartarLeituras();
+  });
+});
+
+describe('transactions', () => {
+  it('drop the lists even when they fail, whichever service starts them', async () => {
+    const { prisma } = await import('../src/lib/prisma.js');
+    descartarLeituras();
+    await lerDaMemoria('teste', async () => 'antes');
+    // No database here: the transaction cannot even start.
+    await assert.rejects(prisma.$transaction(async () => undefined, { maxWait: 50 }));
+    assert.equal(await lerDaMemoria('teste', async () => 'depois'), 'depois');
+    descartarLeituras();
+    await prisma.$disconnect();
   });
 });
