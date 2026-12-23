@@ -6,6 +6,7 @@ import { logger } from './lib/logger.js';
 import { getRuntimeConfig } from './config/runtimeConfig.js';
 import { prisma } from './lib/prisma.js';
 import { iniciarLembretes } from './lib/lembretes.js';
+import { gradeAtual } from './services/gradeHoraria.service.js';
 import { iniciarRetencao, mesesDeRetencao } from './services/retencao.service.js';
 
 const { port: PORT, host: HOST } = getRuntimeConfig();
@@ -23,6 +24,8 @@ if (process.env.RFID_BRIDGE_ENABLED === 'true') {
 server.listen(PORT, HOST, () => {
   logger.info(`Servidor rodando em http://${HOST}:${PORT}`);
   iniciarRetencao();
+  // The first person to open the app does not wait for it. On failure, the next use reads it again.
+  gradeAtual().catch(() => undefined);
   iniciarLembretes();
 });
 

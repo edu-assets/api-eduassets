@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { criarLembretes, lembretesDosEmprestimos, turnoEncerrado, type EmprestimoAgenda } from '../src/lib/lembretes.js';
+import { GRADE_PADRAO, type GradeHoraria } from '../src/config/gradeHoraria.js';
 import type { LembretePush } from '../src/services/notificacao.service.js';
 
 const MIN = 60_000;
@@ -11,10 +12,12 @@ const emprestimo = (extra: Partial<EmprestimoAgenda> = {}): EmprestimoAgenda => 
   inicio: null, prevista: DEVOLVER, itens: [{ nome: 'Tablet', quantidade: 2 }], ...extra,
 });
 
-function relogio(agenda: EmprestimoAgenda[]) {
+const gradePadrao = async () => GRADE_PADRAO;
+
+function relogio(agenda: EmprestimoAgenda[], grade: () => Promise<GradeHoraria> = gradePadrao) {
   const enviados: string[] = [];
   let cargas = 0;
-  const lembretes = criarLembretes(async () => { cargas += 1; return agenda; }, async (push: LembretePush) => { enviados.push(push.tipo); });
+  const lembretes = criarLembretes(async () => { cargas += 1; return agenda; }, async (push: LembretePush) => { enviados.push(push.tipo); }, grade);
   return { ...lembretes, enviados, cargas: () => cargas };
 }
 
@@ -59,10 +62,10 @@ describe('lembretes', () => {
 
   it('sums up the shift on weekdays only, and only when something is still out', async () => {
     const fimDaManha = Date.parse('2026-12-22T15:20:00Z');
-    assert.equal(turnoEncerrado(fimDaManha)?.turno, 'manha');
-    assert.equal(turnoEncerrado(fimDaManha - 1), null);
-    assert.equal(turnoEncerrado(Date.parse('2026-12-26T15:20:00Z')), null, 'Saturday');
-    assert.equal(turnoEncerrado(Date.parse('2026-12-23T01:40:00Z'))?.turno, 'noite', '22:40 is still Tuesday at the school');
+    assert.equal(turnoEncerrado(fimDaManha, GRADE_PADRAO)?.turno, 'manha');
+    assert.equal(turnoEncerrado(fimDaManha - 1, GRADE_PADRAO), null);
+    assert.equal(turnoEncerrado(Date.parse('2026-12-26T15:20:00Z'), GRADE_PADRAO), null, 'Saturday');
+    assert.equal(turnoEncerrado(Date.parse('2026-12-23T01:40:00Z'), GRADE_PADRAO)?.turno, 'noite', '22:40 is still Tuesday at the school');
     const semNada = relogio([]);
     await semNada.verificar(fimDaManha);
     assert.deepEqual(semNada.enviados, []);
@@ -72,6 +75,13 @@ describe('lembretes', () => {
     assert.deepEqual(comUso.enviados, ['RESUMO_TURNO']);
   });
 
+  it('the shift summary follows an edited timetable', async () => {
+    const manhaCurta: GradeHoraria = { ...GRADE_PADRAO, turnos: [{ id: 'manha', aulas: [{ inicio: '07:00', fim: '11:00' }] }] };
+    const r = relogio([emprestimo({ prevista: null })], async () => manhaCurta);
+    await r.verificar(Date.parse('2026-12-22T14:00:00Z'));
+    assert.deepEqual(r.enviados, ['RESUMO_TURNO']);
+  });
+
   it('a reminder that could not be sent is tried again, and does not hold the others', async () => {
     let falhar = true;
     const enviados: number[] = [];
@@ -79,7 +89,7 @@ describe('lembretes', () => {
       if (push.tipo === 'RESUMO_TURNO') return;
       if (falhar && push.emprestimoId === 5) throw new Error('sem banco');
       enviados.push(push.emprestimoId);
-    });
+    }, gradePadrao);
     await assert.rejects(l.verificar(DEVOLVER));
     assert.deepEqual(enviados, [6]);
     falhar = false;
@@ -90,7 +100,7 @@ describe('lembretes', () => {
 
   it('tries the read again after a failure', async () => {
     let falhar = true;
-    const l = criarLembretes(async () => { if (falhar) throw new Error('sem banco'); return []; }, async () => undefined);
+    const l = criarLembretes(async () => { if (falhar) throw new Error('sem banco'); return []; }, async () => undefined, gradePadrao);
     await assert.rejects(l.verificar(DEVOLVER));
     falhar = false;
     await l.verificar(DEVOLVER);

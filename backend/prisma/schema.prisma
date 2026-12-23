@@ -37,6 +37,7 @@ model Equipamento {
   atualizadoPor        Usuario?         @relation("EquipamentoAtualizadoPor", fields: [atualizadoPorId], references: [id], onDelete: SetNull)
   itensEmprestimo      ItemEmprestimo[]
   ocorrencias          Ocorrencia[]
+  conferencias         ConferenciaItem[]
 
   @@index([criadoPorId])
   @@index([atualizadoPorId])
@@ -95,6 +96,8 @@ model Usuario {
   ocorrenciasCriadas      Ocorrencia[]  @relation("OcorrenciaCriadoPor")
   ocorrenciasAtualizadas  Ocorrencia[]  @relation("OcorrenciaAtualizadoPor")
   ocorrenciasResolvidas   Ocorrencia[]  @relation("OcorrenciaResolvidoPor")
+  gradesAtualizadas       GradeHoraria[]
+  conferenciasCriadas     Conferencia[]
 
   @@index([createdById])
   @@index([updatedById])
@@ -263,6 +266,46 @@ model PushSubscription {
   usuario             Usuario   @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
 
   @@index([usuarioId])
+}
+
+/// School timetable edited by an administrator: at most one row (CHECK id = 1 in the migration). Without it, the one in
+/// config/gradeHoraria.ts applies.
+model GradeHoraria {
+  id              Int      @id @default(1)
+  /// [{ id: 'manha' | 'tarde' | 'noite', aulas: [{ inicio: 'HH:MM', fim: 'HH:MM' }] }], validated on save.
+  turnos          Json
+  atualizadoEm    DateTime
+  atualizadoPorId Int?
+  atualizadoPor   Usuario? @relation(fields: [atualizadoPorId], references: [id], onDelete: SetNull)
+
+  @@index([atualizadoPorId])
+}
+
+/// One shelf count.
+model Conferencia {
+  id          Int               @id @default(autoincrement())
+  createdAt   DateTime          @default(now())
+  criadoPorId Int?
+  criadoPor   Usuario?          @relation(fields: [criadoPorId], references: [id], onDelete: SetNull)
+  itens       ConferenciaItem[]
+
+  @@index([criadoPorId])
+}
+
+model ConferenciaItem {
+  conferenciaId Int
+  equipamentoId Int
+  /// On the shelf according to the system, and as counted by the person.
+  esperado      Int
+  contado       Int
+  /// Total before and after, when the count corrected the stock; null when it was only recorded.
+  totalAntes    Int?
+  totalDepois   Int?
+  conferencia   Conferencia @relation(fields: [conferenciaId], references: [id], onDelete: Cascade)
+  equipamento   Equipamento @relation(fields: [equipamentoId], references: [id])
+
+  @@id([conferenciaId, equipamentoId])
+  @@index([equipamentoId])
 }
 
 /// Sessions ended by "Sair" on one device before their token expired (lib/sessoesEncerradas.ts).

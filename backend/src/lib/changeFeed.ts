@@ -30,7 +30,7 @@ import { descartarLeituras } from './leituras.js';
  */
 
 /** Entities clients may be told about. 'Usuario' is deliberately absent (it would leak logout/password timing). */
-export const ENTIDADES_SINCRONIZADAS = ['Categoria', 'Emprestimo', 'Equipamento', 'Ocorrencia', 'Responsavel'] as const;
+export const ENTIDADES_SINCRONIZADAS = ['Categoria', 'Emprestimo', 'Equipamento', 'GradeHoraria', 'Ocorrencia', 'Responsavel'] as const;
 
 /** How many changes are kept; a client further behind than this gets every entity. */
 export const LIMITE_FEED = 1000;

@@ -1,7 +1,6 @@
 /**
- * School timetable: the single source for lesson-based return deadlines. The app reads it from
- * GET /auth/session-capabilities to offer "1 aula / 2 aulas / 3 aulas"; the API uses it to cap a teacher's
- * immediate loan at the end of the school day. Breaks are the gaps between consecutive lessons.
+ * School timetable: lesson-based return deadlines, the end of a teacher's school day and the shift summaries. This is
+ * the default one; services/gradeHoraria.service.ts knows the one in force. Breaks are the gaps between lessons.
  */
 export interface Aula {
   inicio: string; // HH:MM, school local time
@@ -20,8 +19,10 @@ export interface GradeHoraria {
 
 const aulas = (...pares: Array<[string, string]>): Aula[] => pares.map(([inicio, fim]) => ({ inicio, fim }));
 
-export const GRADE_HORARIA: GradeHoraria = {
-  fuso: 'America/Sao_Paulo',
+export const FUSO_ESCOLA = 'America/Sao_Paulo';
+
+export const GRADE_PADRAO: GradeHoraria = {
+  fuso: FUSO_ESCOLA,
   turnos: [
     {
       id: 'manha',
@@ -56,7 +57,7 @@ export function offsetDoFuso(instante: number, fuso: string): number {
  * End of the last lesson of the school day that contains `agora` (epoch ms). Uses the offset at `agora` for the whole
  * day: exact for zones without daylight saving time, such as America/Sao_Paulo since 2019.
  */
-export function fimDoDiaEscolar(agora: number, grade: GradeHoraria = GRADE_HORARIA): number {
+export function fimDoDiaEscolar(agora: number, grade: GradeHoraria): number {
   const offsetMs = offsetDoFuso(agora, grade.fuso) * 60_000;
   const local = new Date(agora + offsetMs);
   const meiaNoiteLocal = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - offsetMs;

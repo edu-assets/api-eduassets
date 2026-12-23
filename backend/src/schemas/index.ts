@@ -7,3 +7,4 @@ export * from './emprestimo.schema.js';
 export * from './ocorrencia.schema.js';
 export * from './notificacao.schema.js';
 export * from './sync.schema.js';
+export * from './operacao.schema.js';

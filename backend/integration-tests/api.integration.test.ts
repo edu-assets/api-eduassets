@@ -6,7 +6,8 @@ import { after, before, test } from 'node:test';
 import { app } from '../src/app.js';
 import { prisma } from '../src/lib/prisma.js';
 import { setMailSenderForTests, type MailMessage } from '../src/lib/mailer.js';
-import { fimDoDiaEscolar } from '../src/config/gradeHoraria.js';
+import { gradeAtual } from '../src/services/gradeHoraria.service.js';
+import { GRADE_PADRAO, fimDoDiaEscolar } from '../src/config/gradeHoraria.js';
 
 const marker = `it-${Date.now()}-${process.pid}`;
 const login = `${marker}@example.invalid`;
@@ -47,6 +48,8 @@ function json(method: string, value?: unknown): RequestInit {
 }
 
 before(async () => {
+  // Kept in memory from here on: release2.integration.test.ts edits the timetable on the same database.
+  await gradeAtual();
   const category = await prisma.categoria.create({ data: { nome: `Synthetic ${marker}` } });
   rows.categoryId = category.id;
   const responsible = await prisma.responsavel.create({ data: { nome: 'Synthetic Responsible', cargo: 'Test fixture' } });
@@ -922,7 +925,7 @@ test('teacher account: own name forced, own loans only, others masked, deadline 
   assert.equal((await api(`/emprestimos/${other.body.id}/prazo`, json('PATCH', { dataPrevistaDevolucao: daqui(60 * 60_000) }), teacher)).status, 403);
 
   // Teacher's own immediate loan: name and link forced, forecast required and capped at the end of the school day.
-  const limite = fimDoDiaEscolar(Date.now());
+  const limite = fimDoDiaEscolar(Date.now(), GRADE_PADRAO);
   const semPrazo = await api('/emprestimos', json('POST', { itens: [{ equipamentoId: rows.equipmentId, quantidade: 1 }] }), teacher);
   assert.equal(semPrazo.body.erro, 'backend.emprestimos.devolucao_prevista_obrigatoria');
   const depoisDoDia = await api('/emprestimos', json('POST', {

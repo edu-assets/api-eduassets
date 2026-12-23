@@ -1,7 +1,7 @@
 import { prisma } from '../lib/prisma.js';
 import { logger } from '../lib/logger.js';
 import { enviar, isPushConfigured, type PushTarget } from '../lib/webPush.js';
-import { GRADE_HORARIA } from '../config/gradeHoraria.js';
+import { FUSO_ESCOLA } from '../config/gradeHoraria.js';
 import { isAllowedPushEndpoint, type PushPreferencias } from '../schemas/notificacao.schema.js';
 
 export type TipoEventoNotificacao = 'EMPRESTIMO_CRIADO' | 'AGENDAMENTO_CRIADO' | 'DEVOLUCAO_REGISTRADA' | 'OCORRENCIA_REGISTRADA';
@@ -142,7 +142,7 @@ export function montarPayloadLembrete(lembrete: LembretePush, agora: Date = new 
       tag: 'eduassets-resumo-turno',
     };
   }
-  const hora = new Intl.DateTimeFormat('pt-BR', { timeZone: GRADE_HORARIA.fuso, hour: '2-digit', minute: '2-digit' }).format(lembrete.hora);
+  const hora = new Intl.DateTimeFormat('pt-BR', { timeZone: FUSO_ESCOLA, hour: '2-digit', minute: '2-digit' }).format(lembrete.hora);
   const quando = lembrete.tipo === 'RESERVA_PROXIMA' ? `às ${hora}` : lembrete.tipo === 'DEVOLUCAO_PROXIMA' ? `até ${hora}` : `era até ${hora}`;
   return {
     ...comum, titulo: TITULOS_LEMBRETE[lembrete.tipo],

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Request } from 'express';
 import { AppError } from '../src/errors/AppError.js';
-import { GRADE_HORARIA, fimDoDiaEscolar } from '../src/config/gradeHoraria.js';
+import { GRADE_PADRAO, fimDoDiaEscolar } from '../src/config/gradeHoraria.js';
 import {
   bloquearProfessor,
   emprestimoDeOutro,
@@ -36,11 +36,11 @@ test('teacher = EDITOR with a responsible-person link; admins and operators are 
 
 test('school day ends at the last lesson in school local time', () => {
   // 10:00 in São Paulo (UTC-3): the night shift's last lesson ends at 22:40 local = 01:40Z next day.
-  assert.equal(new Date(fimDoDiaEscolar(Date.parse('2026-12-16T13:00:00Z'))).toISOString(), '2026-12-17T01:40:00.000Z');
+  assert.equal(new Date(fimDoDiaEscolar(Date.parse('2026-12-16T13:00:00Z'), GRADE_PADRAO)).toISOString(), '2026-12-17T01:40:00.000Z');
   // 23:30 local still belongs to the same local day, whose school day is already over.
-  assert.equal(new Date(fimDoDiaEscolar(Date.parse('2026-12-17T02:30:00Z'))).toISOString(), '2026-12-17T01:40:00.000Z');
+  assert.equal(new Date(fimDoDiaEscolar(Date.parse('2026-12-17T02:30:00Z'), GRADE_PADRAO)).toISOString(), '2026-12-17T01:40:00.000Z');
   // Every lesson ends after it starts and the shifts are in order.
-  const aulas = GRADE_HORARIA.turnos.flatMap((turno) => turno.aulas);
+  const aulas = GRADE_PADRAO.turnos.flatMap((turno) => turno.aulas);
   for (const [i, aula] of aulas.entries()) {
     assert.ok(aula.inicio < aula.fim);
     if (i > 0) assert.ok(aulas[i - 1].fim <= aula.inicio);
@@ -49,7 +49,7 @@ test('school day ends at the last lesson in school local time', () => {
 
 test('teacher immediate loan needs a forecast inside the school day; schedules are unchanged', () => {
   const agora = Date.parse('2026-12-16T13:00:00Z');
-  const limite = fimDoDiaEscolar(agora);
+  const limite = fimDoDiaEscolar(agora, GRADE_PADRAO);
   const erro = (chave: string) => (e: unknown) => e instanceof AppError && e.chaveI18n === chave;
   assert.throws(() => planejarRetirada(undefined, undefined, agora, limite), erro('backend.emprestimos.devolucao_prevista_obrigatoria'));
   assert.throws(() => planejarRetirada(undefined, '2026-12-17T02:00:00Z', agora, limite), erro('backend.emprestimos.devolucao_prevista_alem_do_dia'));

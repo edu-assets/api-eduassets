@@ -1,4 +1,4 @@
-import { GRADE_HORARIA, offsetDoFuso } from '../config/gradeHoraria.js';
+import { FUSO_ESCOLA, offsetDoFuso } from '../config/gradeHoraria.js';
 import { prisma } from '../lib/prisma.js';
 import type { RelatorioUsoQuery } from '../schemas/consulta.schema.js';
 
@@ -55,7 +55,7 @@ export async function relatorioDeUso({ de, ate }: RelatorioUsoQuery, agora: numb
     responsaveis.set(r.responsavelId, r);
 
     const retirada = e.dataRetirada.getTime();
-    const hora = new Date(retirada + offsetDoFuso(retirada, GRADE_HORARIA.fuso) * 60_000).getUTCHours();
+    const hora = new Date(retirada + offsetDoFuso(retirada, FUSO_ESCOLA) * 60_000).getUTCHours();
     porHora.set(hora, (porHora.get(hora) ?? 0) + 1);
   }
   const devolvidos = totais.emprestimos - totais.emUso;

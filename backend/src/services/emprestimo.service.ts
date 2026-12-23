@@ -20,7 +20,8 @@ import {
   exigirDisponibilidade,
   type Janela,
 } from './disponibilidade.service.js';
-import { fimDoDiaEscolar } from '../config/gradeHoraria.js';
+import { fimDoDiaEscolar, type GradeHoraria } from '../config/gradeHoraria.js';
+import { gradeAtual } from './gradeHoraria.service.js';
 import { LIMITES_PROFESSOR } from '../config/limitesProfessor.js';
 import { abrirOcorrencias, type UnidadeComProblema } from './ocorrencia.service.js';
 
@@ -78,8 +79,8 @@ export function validarUnidadesDoProfessor(quantidades: ReadonlyMap<number, numb
 }
 
 /** A teacher's reservation stays inside one school day. */
-export function validarDiaDaReserva(janela: Janela): void {
-  if (janela.fim > fimDoDiaEscolar(janela.inicio)) throw new AppError(400, 'backend.emprestimos.reserva_mesmo_dia');
+export function validarDiaDaReserva(janela: Janela, grade: GradeHoraria): void {
+  if (janela.fim > fimDoDiaEscolar(janela.inicio, grade)) throw new AppError(400, 'backend.emprestimos.reserva_mesmo_dia');
 }
 
 /**
@@ -354,13 +355,16 @@ export async function criarEmprestimo(dados: EmprestimoCreateInput, ator: AtorEm
   const actorId = ator.id;
   const { solicitanteNome, responsavelId, dataRetirada, dataPrevistaDevolucao, observacao, itens } = dados;
   const agora = Date.now();
-  const plano = planejarRetirada(dataRetirada, dataPrevistaDevolucao, agora, ator.professor ? fimDoDiaEscolar(agora) : undefined);
+  const grade = ator.professor ? await gradeAtual() : null;
+  const plano = planejarRetirada(dataRetirada, dataPrevistaDevolucao, agora, grade ? fimDoDiaEscolar(agora, grade) : undefined);
   if (agora - plano.dataRetirada.getTime() > limiteRetroativo(ator)) {
     throw new AppError(400, 'backend.emprestimos.data_retirada_muito_antiga');
   }
   const reservaDeProfessor = ator.professor && plano.agendado;
-  if (reservaDeProfessor) validarDiaDaReserva(plano.janela);
-  if (ator.professor) validarUnidadesDoProfessor(agruparQuantidades(itens));
+  if (grade) {
+    if (plano.agendado) validarDiaDaReserva(plano.janela, grade);
+    validarUnidadesDoProfessor(agruparQuantidades(itens));
+  }
 
   return runTransaction(async (tx) => {
     // New loans may not name an inactive responsible person; a missing one is still caught by the foreign key.
@@ -534,7 +538,7 @@ export async function alterarPrazoEmprestimo(
     if (prevista <= agora || prevista <= emprestimo.dataRetirada.getTime()) {
       throw new AppError(400, 'backend.emprestimos.devolucao_prevista_invalida');
     }
-    if (opcoes.prazoNoDiaEscolar && prevista > fimDoDiaEscolar(agora)) {
+    if (opcoes.prazoNoDiaEscolar && prevista > fimDoDiaEscolar(agora, await gradeAtual())) {
       throw new AppError(400, 'backend.emprestimos.devolucao_prevista_alem_do_dia');
     }
 
@@ -641,7 +645,7 @@ export async function alterarAgendamento(id: number, dados: AgendamentoInput, at
     const janela = { inicio, fim };
     const quantidades = agruparQuantidades(dados.itens);
     if (ator.professor) {
-      validarDiaDaReserva(janela);
+      validarDiaDaReserva(janela, await gradeAtual());
       validarUnidadesDoProfessor(quantidades);
     }
 

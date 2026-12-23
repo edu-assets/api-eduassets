@@ -7,7 +7,7 @@ const DIA_MS = 24 * 60 * 60 * 1000;
 /** A school year plus a leap day of slack for time zones. */
 export const LIMITE_RELATORIO_DIAS = 367;
 
-export const ENTIDADES_AUDITORIA = ['Emprestimo', 'Ocorrencia', 'Equipamento', 'Categoria', 'Responsavel', 'Usuario'] as const;
+export const ENTIDADES_AUDITORIA = ['Emprestimo', 'Ocorrencia', 'Equipamento', 'Categoria', 'Responsavel', 'Usuario', 'GradeHoraria', 'Conferencia'] as const;
 
 export const auditoriaQuerySchema = z.object({
   cursor: inteiro(MAX_DATABASE_INT).optional(),
@@ -17,6 +17,8 @@ export const auditoriaQuerySchema = z.object({
   de: instante.optional(),
   ate: instante.optional(),
 }).strict();
+
+export const conferenciasQuerySchema = z.object({ cursor: inteiro(MAX_DATABASE_INT).optional() }).strict();
 
 export const relatorioUsoQuerySchema = z.object({ de: instante, ate: instante }).strict()
   .refine(({ de, ate }) => ate > de && ate.getTime() - de.getTime() <= LIMITE_RELATORIO_DIAS * DIA_MS);

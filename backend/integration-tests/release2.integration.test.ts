@@ -6,8 +6,9 @@ import { after, before, test } from 'node:test';
 import { app } from '../src/app.js';
 import { prisma } from '../src/lib/prisma.js';
 import { setMailSenderForTests, type MailMessage } from '../src/lib/mailer.js';
-import { fimDoDiaEscolar } from '../src/config/gradeHoraria.js';
+import { GRADE_PADRAO, fimDoDiaEscolar } from '../src/config/gradeHoraria.js';
 import { LIMITES_PROFESSOR } from '../src/config/limitesProfessor.js';
+import { esquecerGradeForTests } from '../src/services/gradeHoraria.service.js';
 import { anonimizarEmprestimosAntigos } from '../src/services/retencao.service.js';
 
 /** Rules added in 2.0.0, over HTTP against a real database. */
@@ -100,6 +101,7 @@ after(async () => {
   const emprestimos = await prisma.itemEmprestimo.findMany({ where: equipamentos, select: { emprestimoId: true } });
   await prisma.itemEmprestimo.deleteMany({ where: equipamentos });
   await prisma.emprestimo.deleteMany({ where: { id: { in: emprestimos.map((i) => i.emprestimoId) } } });
+  await prisma.conferencia.deleteMany({ where: { itens: { some: equipamentos } } });
   await prisma.equipamento.deleteMany({ where: { modelo: doTeste } });
   const usuarios = (await prisma.usuario.findMany({ where: { login: { endsWith: `${marker}@example.invalid` } }, select: { id: true } })).map((u) => u.id);
   await prisma.auditLog.deleteMany({ where: { actorId: { in: usuarios } } });
@@ -305,7 +307,7 @@ test('teacher limits: units per model, same school day and number of reservation
   const eq = await novoEquipamento(200);
   const capacidades = await api('GET', '/auth/session-capabilities');
   assert.deepEqual(capacidades.body.limitesProfessor, LIMITES_PROFESSOR);
-  const amanha = fimDoDiaEscolar(Date.now()) - 12 * H + DIA;
+  const amanha = fimDoDiaEscolar(Date.now(), GRADE_PADRAO) - 12 * H + DIA;
   const reservar = (inicio: number, duracao: number, quantidade = 1) => api('POST', '/emprestimos', {
     itens: [{ equipamentoId: eq.id, quantidade }], dataRetirada: new Date(inicio).toISOString(), dataPrevistaDevolucao: new Date(inicio + duracao).toISOString() }, professor);
   assert.equal((await reservar(amanha, H, LIMITES_PROFESSOR.unidadesPorModelo + 1)).body.erro, 'backend.emprestimos.limite_unidades');
@@ -316,6 +318,101 @@ test('teacher limits: units per model, same school day and number of reservation
     itens: [{ equipamentoId: eq.id, quantidade: LIMITES_PROFESSOR.unidadesPorModelo + 1 }], dataPrevistaDevolucao: daqui(60_000) }, professor);
   assert.equal(agora.status, 400, 'the limit also holds for a loan taken right away');
   t.diagnostic('teacher limits verified');
+});
+
+test('stock count: records differences, corrects the total and refuses a stale count', async () => {
+  const [a, b] = [await novoEquipamento(10), await novoEquipamento(5)];
+  const emprestimo = await emprestar(a.id, 3);
+  assert.equal(emprestimo.status, 201);
+  const conferir = (itens: unknown[], cookie = admin) => api('POST', '/conferencias', { itens }, cookie);
+
+  // Screen opened before the loan: the shelf has 7, not 10. Nothing is saved, not even for the model that matched.
+  const velha = await conferir([{ equipamentoId: a.id, esperado: 10, contado: 9 }, { equipamentoId: b.id, esperado: 5, contado: 5 }]);
+  assert.equal(velha.status, 409);
+  assert.equal(velha.body.erro, 'backend.conferencias.estoque_mudou');
+  assert.deepEqual(velha.body.itens, [{ equipamentoId: a.id, disponivel: 7 }]);
+  assert.equal(await prisma.conferenciaItem.count({ where: { equipamentoId: { in: [a.id, b.id] } } }), 0);
+
+  // An operator records the difference without touching the stock, and cannot correct it.
+  const doOperador = await conferir([{ equipamentoId: a.id, esperado: 7, contado: 6 }], editor);
+  assert.equal(doOperador.status, 201);
+  assert.equal(doOperador.body.itens[0].totalDepois, null);
+  assert.equal((await estoque(a.id)).quantidadeTotal, 10);
+  assert.equal((await conferir([{ equipamentoId: a.id, esperado: 7, contado: 6, corrigir: true }], editor)).status, 403);
+
+  // 6 on the shelf + 3 on loan.
+  const corrigida = await conferir([{ equipamentoId: a.id, esperado: 7, contado: 6, corrigir: true }, { equipamentoId: b.id, esperado: 5, contado: 5 }]);
+  assert.equal(corrigida.status, 201);
+  assert.deepEqual(await estoque(a.id), { quantidadeTotal: 9, quantidadeDisponivel: 6, quantidadeQuebrada: 0 });
+  assert.equal((await api('PATCH', `/emprestimos/${emprestimo.body.id}/devolver`, {}, admin)).status, 200);
+  assert.deepEqual(await estoque(a.id), { quantidadeTotal: 9, quantidadeDisponivel: 9, quantidadeQuebrada: 0 });
+
+  const lista = await api('GET', '/conferencias', undefined, editor);
+  assert.equal(lista.status, 200);
+  const salva = lista.body.itens.find((c: { id: number }) => c.id === corrigida.body.id);
+  assert.deepEqual(salva.itens.find((i: { equipamentoId: number }) => i.equipamentoId === a.id),
+    { equipamentoId: a.id, modelo: a.modelo, categoria: `Categoria ${marker}`, esperado: 7, contado: 6, totalAntes: 10, totalDepois: 9 });
+  assert.equal(salva.criadoPor.nome, 'Synthetic admin');
+  assert.equal((await api('GET', '/conferencias', undefined, professor)).status, 403);
+  assert.equal((await api('POST', '/conferencias', { itens: [] }, professor)).status, 403);
+  assert.equal((await api('GET', '/conferencias')).status, 401);
+  assert.equal((await api('GET', '/conferencias?cursor=0', undefined, admin)).status, 400);
+});
+
+test('stock count: repairs a record that no longer adds up and never goes below what is reserved', async () => {
+  const eq = await novoEquipamento(10);
+  // Drift: 10 in total, 8 on the shelf, nothing anywhere else.
+  await prisma.equipamento.update({ where: { id: eq.id }, data: { quantidadeDisponivel: 8 } });
+  const corrigir = (esperado: number, contado: number) => api('POST', '/conferencias', { itens: [{ equipamentoId: eq.id, esperado, contado, corrigir: true }] }, admin);
+  assert.equal((await corrigir(8, 8)).status, 201);
+  assert.deepEqual(await estoque(eq.id), { quantidadeTotal: 8, quantidadeDisponivel: 8, quantidadeQuebrada: 0 });
+  assert.equal((await emprestar(eq.id, 6, { dataRetirada: daqui(2 * H), dataPrevistaDevolucao: daqui(3 * H) })).status, 201);
+  const abaixo = await corrigir(8, 5);
+  assert.equal(abaixo.status, 409);
+  assert.equal(abaixo.body.erro, 'backend.equipamentos.quantidade_reservada');
+  assert.equal(abaixo.body.equipamentoId, eq.id);
+  assert.equal((await corrigir(8, 6)).status, 201);
+});
+
+test('timetable: only an administrator edits it, and it takes effect right away', async () => {
+  assert.equal((await api('GET', '/grade-horaria', undefined, editor)).status, 403);
+  const original = await api('GET', '/grade-horaria', undefined, admin);
+  assert.equal(original.status, 200);
+  assert.deepEqual(original.body, { turnos: GRADE_PADRAO.turnos, padrao: GRADE_PADRAO.turnos, atualizadoEm: null, atualizadoPor: null });
+
+  // A teacher's reservation two hours before the end of the night shift.
+  const eq = await novoEquipamento(5);
+  await prisma.emprestimo.deleteMany({ where: { responsavelId: professorResponsavelId, status: 'AGENDADO' } });
+  const noite = fimDoDiaEscolar(Date.now(), GRADE_PADRAO) + DIA;
+  const reserva = () => api('POST', '/emprestimos', { itens: [{ equipamentoId: eq.id, quantidade: 1 }],
+    dataRetirada: new Date(noite - 2 * H).toISOString(), dataPrevistaDevolucao: new Date(noite - H).toISOString() }, professor);
+  assert.equal((await reserva()).status, 201);
+
+  const semNoite = GRADE_PADRAO.turnos.filter((turno) => turno.id !== 'noite');
+  const salvar = (corpo: unknown, cookie = admin) => api('PUT', '/grade-horaria', corpo, cookie);
+  assert.equal((await salvar({ turnos: semNoite }, editor)).status, 403);
+  assert.equal((await salvar({ turnos: [] })).status, 400);
+  const aviso = await salvar({ turnos: semNoite });
+  assert.equal(aviso.status, 409);
+  assert.equal(aviso.body.erro, 'backend.grade.reservas_fora_da_grade');
+  assert.equal(aviso.body.reservas, 1);
+  try {
+    const salva = await salvar({ turnos: semNoite, confirmar: true });
+    assert.equal(salva.status, 200);
+    assert.deepEqual(salva.body.turnos, semNoite);
+    assert.equal(salva.body.atualizadoPor.nome, 'Synthetic admin');
+    assert.deepEqual((await api('GET', '/auth/session-capabilities')).body.gradeHoraria.turnos, semNoite);
+    assert.equal(await prisma.emprestimo.count({ where: { responsavelId: professorResponsavelId, status: 'AGENDADO' } }), 1, 'no reservation is cancelled');
+    assert.equal((await reserva()).body.erro, 'backend.emprestimos.reserva_mesmo_dia');
+    const auditoria = await api('GET', '/auditoria?entidade=GradeHoraria', undefined, admin);
+    assert.equal(auditoria.body.itens[0].detalhes.depois.noite, null);
+    // After a restart the saved one is read from the database.
+    esquecerGradeForTests();
+    assert.deepEqual((await api('GET', '/auth/session-capabilities')).body.gradeHoraria.turnos, semNoite);
+  } finally {
+    await prisma.gradeHoraria.deleteMany();
+    esquecerGradeForTests();
+  }
 });
 
 test('audit and usage report: content and access', async () => {

@@ -477,20 +477,21 @@ describe('VAPID configuration', () => {
 });
 
 describe('session capabilities', () => {
-  function capabilities() {
+  // No database here: the timetable falls back to the default one.
+  async function capabilities() {
     let body: unknown;
     const res = { setHeader() {}, json(value: unknown) { body = value; } };
-    sessionCapabilities({} as never, res as never);
+    await sessionCapabilities({} as never, res as never);
     return body as Record<string, unknown>;
   }
 
   afterEach(() => setPushConfigForTests(undefined));
 
-  it('reports pushNotifications false without VAPID and true with it', () => {
+  it('reports pushNotifications false without VAPID and true with it', async () => {
     setPushConfigForTests(null);
-    assert.equal(capabilities().pushNotifications, false);
-    assert.equal(capabilities().cookieSession, true);
+    assert.equal((await capabilities()).pushNotifications, false);
+    assert.equal((await capabilities()).cookieSession, true);
     setPushConfigForTests({ publicKey: 'pub', privateKey: 'priv', subject: 'mailto:a@b.co' });
-    assert.equal(capabilities().pushNotifications, true);
+    assert.equal((await capabilities()).pushNotifications, true);
   });
 });

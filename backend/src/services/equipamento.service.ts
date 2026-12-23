@@ -123,13 +123,27 @@ export async function atualizarEquipamento(id: number, dados: EquipamentoUpdateI
   });
 }
 
-type EquipamentoAtual = { id: number; quantidadeTotal: number; quantidadeDisponivel: number; quantidadeQuebrada: number };
+type EquipamentoAtual = { id: number; modelo: string; quantidadeTotal: number; quantidadeDisponivel: number; quantidadeQuebrada: number };
 
 /** Checks of a new total on the locked row. */
 async function validarTotalEditado(tx: Prisma.TransactionClient, atual: EquipamentoAtual, totalFinal: number) {
   const id = atual.id;
   const disponivelFinal = atual.quantidadeDisponivel + (totalFinal - atual.quantidadeTotal);
   if (disponivelFinal < 0) throw new AppError(409, 'backend.equipamentos.quantidade_em_uso');
+  const { quantidadeEmprestada, manutencoesAbertas } = await foraDaPrateleira(tx, id);
+  const ocorrenciasQuebradasAbertas = await tx.ocorrencia.count({
+    where: { equipamentoId: id, status: 'ABERTO', tipo: 'QUEBRADO' },
+  });
+
+  if (atual.quantidadeQuebrada < ocorrenciasQuebradasAbertas ||
+      disponivelFinal + atual.quantidadeQuebrada + quantidadeEmprestada + manutencoesAbertas > totalFinal) {
+    throw new AppError(409, 'backend.equipamentos.quantidade_em_uso');
+  }
+  await exigirReservasAtendidas(tx, atual, totalFinal, manutencoesAbertas);
+}
+
+/** Units on loan and under repair, on the locked row. */
+async function foraDaPrateleira(tx: Prisma.TransactionClient, id: number) {
   const emprestados = await tx.itemEmprestimo.aggregate({
     where: { equipamentoId: id, emprestimo: { status: 'ABERTO' } },
     _sum: { quantidade: true, quantidadeDevolvida: true },
@@ -137,27 +151,41 @@ async function validarTotalEditado(tx: Prisma.TransactionClient, atual: Equipame
   const manutencoesAbertas = await tx.ocorrencia.count({
     where: { equipamentoId: id, status: 'ABERTO', tipo: 'MANUTENCAO' },
   });
-  const ocorrenciasQuebradasAbertas = await tx.ocorrencia.count({
-    where: { equipamentoId: id, status: 'ABERTO', tipo: 'QUEBRADO' },
-  });
   // Units of a partial return are back on the shelf, so they are not on loan.
   const quantidadeEmprestada = (emprestados._sum.quantidade ?? 0) - (emprestados._sum.quantidadeDevolvida ?? 0);
+  return { quantidadeEmprestada, manutencoesAbertas };
+}
 
-  if (atual.quantidadeQuebrada < ocorrenciasQuebradasAbertas ||
-      disponivelFinal + atual.quantidadeQuebrada + quantidadeEmprestada + manutencoesAbertas > totalFinal) {
-    throw new AppError(409, 'backend.equipamentos.quantidade_em_uso');
-  }
-
-  // A capacity drop must still cover the peak occupation of open loans and schedules from now on (the row lock
-  // above serializes this with schedule creation).
+/**
+ * A capacity drop must still cover the peak occupation of open loans and schedules from now on (the caller's row lock
+ * serializes this with schedule creation).
+ */
+async function exigirReservasAtendidas(tx: Prisma.TransactionClient, atual: EquipamentoAtual, totalFinal: number, manutencoesAbertas: number) {
   const capacidadeAtual = atual.quantidadeTotal - atual.quantidadeQuebrada - manutencoesAbertas;
   const capacidadeFinal = totalFinal - atual.quantidadeQuebrada - manutencoesAbertas;
   if (capacidadeFinal < capacidadeAtual) {
     const agora = Date.now();
-    const ocupacoes = (await carregarDisponibilidade(tx, [id], agora)).get(id)?.ocupacoes ?? [];
+    const ocupacoes = (await carregarDisponibilidade(tx, [atual.id], agora)).get(atual.id)?.ocupacoes ?? [];
     if (capacidadeFinal < picoOcupacao(ocupacoes, { inicio: agora, fim: Number.POSITIVE_INFINITY })) {
-      throw new AppError(409, 'backend.equipamentos.quantidade_reservada');
+      throw new AppError(409, 'backend.equipamentos.quantidade_reservada', { equipamentoId: atual.id, modelo: atual.modelo });
     }
   }
+}
 
+/**
+ * Makes the stock follow a shelf count (services/conferencia.service.ts, on the locked row): what was counted is
+ * available, and the total is that plus what is known to be elsewhere (on loan, under repair, broken). Unlike an edit of
+ * the total, it also repairs a record whose parts no longer add up. Returns the new total.
+ */
+export async function corrigirPelaContagem(tx: Prisma.TransactionClient, atual: EquipamentoAtual, contado: number, actorId: number): Promise<number> {
+  const { quantidadeEmprestada, manutencoesAbertas } = await foraDaPrateleira(tx, atual.id);
+  const quantidadeTotal = contado + atual.quantidadeQuebrada + quantidadeEmprestada + manutencoesAbertas;
+  if (quantidadeTotal === atual.quantidadeTotal && contado === atual.quantidadeDisponivel) return quantidadeTotal;
+  await exigirReservasAtendidas(tx, atual, quantidadeTotal, manutencoesAbertas);
+  await tx.equipamento.update({ where: { id: atual.id }, data: { quantidadeTotal, quantidadeDisponivel: contado, atualizadoPorId: actorId } });
+  await writeAuditLog(tx, actorId, 'UPDATE', 'Equipamento', atual.id, ['quantidadeTotal', 'quantidadeDisponivel'], {
+    antes: { quantidadeTotal: atual.quantidadeTotal, quantidadeDisponivel: atual.quantidadeDisponivel },
+    depois: { quantidadeTotal, quantidadeDisponivel: contado },
+  });
+  return quantidadeTotal;
 }

@@ -6,16 +6,17 @@ import { isMailConfigured } from '../lib/mailer.js';
 import { isPushConfigured } from '../lib/webPush.js';
 import { logger } from '../lib/logger.js';
 import * as passwordRecovery from '../services/passwordRecovery.service.js';
-import { GRADE_HORARIA } from '../config/gradeHoraria.js';
+import { GRADE_PADRAO } from '../config/gradeHoraria.js';
+import { gradeAtual } from '../services/gradeHoraria.service.js';
 import { LIMITES_PROFESSOR } from '../config/limitesProfessor.js';
 import { idiomaDaRequisicao } from '../lib/idioma.js';
 
-export function sessionCapabilities(_req: Request, res: Response): void {
+export async function sessionCapabilities(_req: Request, res: Response): Promise<void> {
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     cookieSession: true, passwordRecovery: isMailConfigured(), pushNotifications: isPushConfigured(),
-    // School timetable for lesson-based return deadlines (config/gradeHoraria.ts).
-    gradeHoraria: GRADE_HORARIA,
+    // School timetable for lesson-based return deadlines. The sign-in screen needs this answer even without a database.
+    gradeHoraria: await gradeAtual().catch(() => GRADE_PADRAO),
     limitesProfessor: LIMITES_PROFESSOR,
   });
 }

@@ -1,4 +1,5 @@
-import { GRADE_HORARIA, offsetDoFuso, type GradeHoraria } from '../config/gradeHoraria.js';
+import { offsetDoFuso, type GradeHoraria } from '../config/gradeHoraria.js';
+import { gradeAtual } from '../services/gradeHoraria.service.js';
 import { notificarLembrete, type LembretePush } from '../services/notificacao.service.js';
 import { aoRegistrarMudancas } from './changeFeed.js';
 import { logger } from './logger.js';
@@ -57,7 +58,7 @@ export function lembretesDosEmprestimos(emprestimos: EmprestimoAgenda[]): Lembre
 }
 
 /** Shift that ended within the tolerance before `agora`, Monday to Friday in school time. */
-export function turnoEncerrado(agora: number, grade: GradeHoraria = GRADE_HORARIA): { turno: GradeHoraria['turnos'][number]['id']; fim: number } | null {
+export function turnoEncerrado(agora: number, grade: GradeHoraria): { turno: GradeHoraria['turnos'][number]['id']; fim: number } | null {
   const offsetMs = offsetDoFuso(agora, grade.fuso) * 60_000;
   const local = agora + offsetMs;
   const diaSemana = new Date(local).getUTCDay();
@@ -71,8 +72,8 @@ export function turnoEncerrado(agora: number, grade: GradeHoraria = GRADE_HORARI
   return null;
 }
 
-export function resumoDoTurno(emprestimos: EmprestimoAgenda[], agora: number): Lembrete | null {
-  const encerrado = turnoEncerrado(agora);
+export function resumoDoTurno(emprestimos: EmprestimoAgenda[], agora: number, grade: GradeHoraria): Lembrete | null {
+  const encerrado = turnoEncerrado(agora, grade);
   const abertos = emprestimos.filter((e) => e.status === 'ABERTO');
   if (!encerrado || !abertos.length) return null;
   return {
@@ -111,6 +112,7 @@ export async function carregarAgenda(): Promise<EmprestimoAgenda[]> {
 export function criarLembretes(
   carregar: () => Promise<EmprestimoAgenda[]> = carregarAgenda,
   enviar: (push: LembretePush) => Promise<void> = notificarLembrete,
+  grade: () => Promise<GradeHoraria> = gradeAtual,
 ) {
   let agenda: EmprestimoAgenda[] = [];
   let recarregar = true;
@@ -132,7 +134,7 @@ export function criarLembretes(
         }
       }
       for (const [chave, quando] of enviados) if (agora - quando > DIA_MS) enviados.delete(chave);
-      const resumo = resumoDoTurno(agenda, agora);
+      const resumo = resumoDoTurno(agenda, agora, await grade());
       const devidos = [...lembretesDosEmprestimos(agenda), ...(resumo ? [resumo] : [])]
         .filter(({ chave, quando }) => quando <= agora && agora - quando < TOLERANCIA_MS && !enviados.has(chave));
       let falha: unknown;
