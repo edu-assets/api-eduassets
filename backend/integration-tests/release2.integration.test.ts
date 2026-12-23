@@ -5,6 +5,8 @@ import type { Server } from 'node:http';
 import bcrypt from 'bcrypt';
 import { after, before, test } from 'node:test';
 import { app } from '../src/app.js';
+import { authRouter } from '../src/routes/auth.js';
+import { routes } from '../src/routes/index.js';
 import { prisma } from '../src/lib/prisma.js';
 import { setMailSenderForTests, type MailMessage } from '../src/lib/mailer.js';
 import { GRADE_PADRAO, fimDoDiaEscolar } from '../src/config/gradeHoraria.js';
@@ -302,6 +304,51 @@ test('schedule edit checks availability against the other reservations', async (
   assert.equal(movida.status, 200);
   assert.equal((await estoque(eq.id)).quantidadeDisponivel, 10, 'a schedule never moves the shelf');
   assert.equal(primeira.status, 201);
+});
+
+/** Every route outside /auth and who gets past the permission checks. V visitor, P teacher, O operator, A administrator. */
+const PERMISSOES = `
+  GET /categorias VPOA | POST /categorias A | PATCH /categorias/:id A
+  GET /equipamentos VPOA | POST /equipamentos A | PATCH /equipamentos/:id A
+  GET /responsaveis POA | POST /responsaveis A | PATCH /responsaveis/:id A
+  GET /usuarios A | POST /usuarios A | POST /usuarios/lote A | PATCH /usuarios/:id A | POST /usuarios/:id/convite A
+  POST /usuarios/:id/password-reset A | POST /usuarios/:id/rfid-token A | DELETE /usuarios/:id/rfid-token A
+  GET /emprestimos VPOA | POST /emprestimos POA | PATCH /emprestimos/:id POA | DELETE /emprestimos/:id POA
+  PATCH /emprestimos/:id/dados POA | PATCH /emprestimos/:id/agendamento POA | PATCH /emprestimos/:id/prazo POA
+  PATCH /emprestimos/:id/confirmar-retirada POA | PATCH /emprestimos/:id/resolver-expirado A
+  PATCH /emprestimos/:id/devolver POA | PATCH /emprestimos/:id/reabrir POA
+  GET /ocorrencias VPOA | POST /ocorrencias POA | PATCH /ocorrencias/:id POA | PATCH /ocorrencias/:id/resolver OA | DELETE /ocorrencias/:id A
+  GET /notificacoes/push/config PA | PUT /notificacoes/push/inscricao PA | DELETE /notificacoes/push/inscricao PA | POST /notificacoes/push/teste PA
+  GET /grade-horaria A | PUT /grade-horaria A | GET /conferencias OA | POST /conferencias OA | GET /auditoria A | GET /relatorios/uso OA
+`.split(/[|\n]/).map((linha) => linha.trim()).filter(Boolean).map((linha) => linha.split(' '));
+
+test('permissions: every route against visitor, teacher, operator and administrator', async () => {
+  type Camada = { route?: { methods: Record<string, boolean> }; handle?: { stack?: Camada[] } };
+  const contar = (pilha: Camada[]): number => pilha.reduce((n, c) => n + (c.route ? Object.keys(c.route.methods).length : contar(c.handle?.stack ?? [])), 0);
+  assert.equal(PERMISSOES.length, contar(routes.stack as Camada[]) - contar(authRouter.stack as Camada[]), 'a route is missing from the table');
+
+  // No record has this id and the body is empty: whoever is allowed gets 400/404 (or the list), and nothing changes.
+  const papeis = { V: '', P: professor, O: editor, A: admin };
+  for (const [metodo, rota, permitidos] of PERMISSOES) {
+    for (const [papel, cookie] of Object.entries(papeis)) {
+      const { status } = await api(metodo, rota.replace(':id', '2147483000'), metodo === 'GET' ? undefined : {}, cookie);
+      const passou = status !== 401 && status !== 403;
+      assert.equal(passou, permitidos.includes(papel), `${papel} ${metodo} ${rota}: ${status}`);
+      assert.ok(status < 500 || rota.includes('/push/') || rota.includes('rfid') || rota === '/usuarios/lote', `${papel} ${metodo} ${rota}: ${status}`);
+      if (!passou) assert.equal(status, papel === 'V' ? 401 : 403, `${papel} ${metodo} ${rota}`);
+    }
+  }
+});
+
+test('permissions: a teacher cannot touch a loan or an occurrence of someone else', async () => {
+  const eq = await novoEquipamento(4);
+  const { id } = (await emprestar(eq.id, 1)).body;
+  const [ocorrencia] = (await api('POST', '/ocorrencias', { equipamentoId: eq.id, tipo: 'OBSERVACAO', problema: 'Tela', descricao: 'Sintético', numeros: ['1'] }, admin)).body;
+  const alvos = [...PERMISSOES.filter(([, rota, quem]) => rota.startsWith('/emprestimos/:id') && quem.includes('P')).map(([metodo, rota]) => [metodo, rota.replace(':id', id)]),
+    ['PATCH', `/ocorrencias/${ocorrencia.id}`]];
+  assert.equal(alvos.length, 9);
+  for (const [metodo, rota] of alvos) assert.equal((await api(metodo, rota, {}, professor)).status, 403, `${metodo} ${rota}`);
+  assert.equal((await estoque(eq.id)).quantidadeDisponivel, 3);
 });
 
 test('a loan sent again after a lost answer is registered once', async () => {
